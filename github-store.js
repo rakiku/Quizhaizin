@@ -1,5 +1,5 @@
 /* =========================================================
-   github-store.js : GitHub連携・URL自動判別・簡易保護・画像圧縮
+   github-store.js : GitHub連携・URL自動判別・連続問題steps対応
    ========================================================= */
 (function () {
   const MASTER_PASS_CHECK = "Lilia0101";
@@ -7,14 +7,12 @@
   const LS_OVERRIDE_KEY = "haijin_quiz_gh_override";
   const LS_LOCAL_CACHE_KEY = "haijin_quiz_local_cache_v1";
 
-  // デフォルト制限時間（秒）
   const DEFAULT_TIMELIMITS = {
     bomber: 60,
     league: 30,
     trocco: 15
   };
 
-  // UTF-8安全な簡易難読化（身内向けカンニング防止用）
   function utf8ToBase64(str) {
     const bytes = new TextEncoder().encode(str);
     let binary = "";
@@ -46,7 +44,33 @@
     return Array.from(raw).reverse().join("");
   }
 
-  // URLからGitHubユーザー名・リポジトリ名を自動判別
+  // 旧単問形式のデータも自動で steps 配列へ変換して互換性を保つ
+  function normalizeQuestion(q) {
+    if (!q) return q;
+    const copy = JSON.parse(JSON.stringify(q));
+    if (!Array.isArray(copy.steps) || copy.steps.length === 0) {
+      if (copy.type === "bomber") {
+        copy.steps = [{
+          format: copy.format || "text",
+          question: copy.question || "",
+          targetCount: copy.targetCount || 5,
+          answers: Array.isArray(copy.answers) ? copy.answers : [],
+          items: Array.isArray(copy.items) ? copy.items : [],
+          timeLimit: copy.timeLimit || DEFAULT_TIMELIMITS.bomber
+        }];
+      } else if (copy.type === "league") {
+        copy.steps = [{
+          question: copy.question || "",
+          answer: copy.answer || "",
+          timeLimit: copy.timeLimit || DEFAULT_TIMELIMITS.league
+        }];
+      } else if (copy.type === "trocco") {
+        copy.steps = [];
+      }
+    }
+    return copy;
+  }
+
   function detectRepoFromUrl() {
     let owner = "";
     let repo = "";
@@ -74,49 +98,60 @@
     return { owner, repo, branch, isAuto };
   }
 
-  // サンプルSVGデータURI生成（画像形式の初回テスト用）
   function makeSampleSvg(bg, emoji, label) {
     const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="320" height="200" viewBox="0 0 320 200">
       <rect width="320" height="200" rx="16" fill="${bg}"/>
-      <text x="160" y="105" font-size="72" text-anchor="middle" dominant-baseline="middle">${emoji}</text>
-      <text x="160" y="172" font-size="20" font-weight="bold" fill="#ffffff" font-family="sans-serif" text-anchor="middle">${label}</text>
+      <text x="160" y="102" font-size="68" text-anchor="middle" dominant-baseline="middle">${emoji}</text>
+      <text x="160" y="170" font-size="20" font-weight="bold" fill="#ffffff" font-family="sans-serif" text-anchor="middle">${label}</text>
     </svg>`;
     return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
   }
 
   const PRESET_QUESTIONS = [
     {
-      id: "preset_bomber_text_1",
+      id: "preset_bomber_multi_1",
       type: "bomber",
-      title: "【サンプル】日本の都道府県（5ボンバー）",
+      title: "【サンプル】ボンバー2連戦（テキスト＋画像）",
       timeLimit: 60,
-      format: "text",
-      question: "九州・沖縄地方にある8つの県のうち、5つ答えよ！",
-      targetCount: 5,
-      answers: ["福岡県", "佐賀県", "長崎県", "熊本県", "大分県", "宮崎県", "鹿児島県", "沖縄県"]
-    },
-    {
-      id: "preset_bomber_img_1",
-      type: "bomber",
-      title: "【サンプル】生き物絵文字クイズ（画像）",
-      timeLimit: 60,
-      format: "image",
-      question: "表示された5つの動物・生き物の名前をすべて答えよ！",
-      items: [
-        { beforeImg: makeSampleSvg("#1e3a8a", "🐘", "第1問"), afterImg: makeSampleSvg("#b91c1c", "🐘", "正解！"), answer: "ゾウ" },
-        { beforeImg: makeSampleSvg("#1e3a8a", "🦒", "第2問"), afterImg: makeSampleSvg("#b91c1c", "🦒", "正解！"), answer: "キリン" },
-        { beforeImg: makeSampleSvg("#1e3a8a", "🐧", "第3問"), afterImg: makeSampleSvg("#b91c1c", "🐧", "正解！"), answer: "ペンギン" },
-        { beforeImg: makeSampleSvg("#1e3a8a", "🦊", "第4問"), afterImg: makeSampleSvg("#b91c1c", "🦊", "正解！"), answer: "キツネ" },
-        { beforeImg: makeSampleSvg("#1e3a8a", "🐳", "第5問"), afterImg: makeSampleSvg("#b91c1c", "🐳", "正解！"), answer: "クジラ" }
+      steps: [
+        {
+          format: "text",
+          question: "第1問：九州・沖縄地方にある8つの県のうち、5つ答えよ！",
+          targetCount: 5,
+          answers: ["福岡県", "佐賀県", "長崎県", "熊本県", "大分県", "宮崎県", "鹿児島県", "沖縄県"],
+          timeLimit: 60
+        },
+        {
+          format: "image",
+          question: "第2問：表示された5つの動物・生き物の名前をすべて答えよ！",
+          items: [
+            { beforeImg: makeSampleSvg("#1e3a8a", "🐘", "パネル1"), afterImg: makeSampleSvg("#b91c1c", "🐘", "正解！"), answer: "ゾウ" },
+            { beforeImg: makeSampleSvg("#1e3a8a", "🦒", "パネル2"), afterImg: makeSampleSvg("#b91c1c", "🦒", "正解！"), answer: "キリン" },
+            { beforeImg: makeSampleSvg("#1e3a8a", "🐧", "パネル3"), afterImg: makeSampleSvg("#b91c1c", "🐧", "正解！"), answer: "ペンギン" },
+            { beforeImg: makeSampleSvg("#1e3a8a", "🦊", "パネル4"), afterImg: makeSampleSvg("#b91c1c", "🦊", "正解！"), answer: "キツネ" },
+            { beforeImg: makeSampleSvg("#1e3a8a", "🐳", "パネル5"), afterImg: makeSampleSvg("#b91c1c", "🐳", "正解！"), answer: "クジラ" }
+          ],
+          timeLimit: 60
+        }
       ]
     },
     {
-      id: "preset_league_1",
+      id: "preset_league_multi_1",
       type: "league",
-      title: "【サンプル】5文字ひらがな（5リーグ）",
+      title: "【サンプル】5リーグ2連戦",
       timeLimit: 30,
-      question: "夏の風物詩！叩いて割って食べる緑と黒の縞模様の果物は？（ひらがな3文字…ではなく「すいかわり」5文字！）",
-      answer: "すいかわり"
+      steps: [
+        {
+          question: "第1問：夏の風物詩！目隠しして棒で叩いて割る遊びは？（ひらがな5文字）",
+          answer: "すいかわり",
+          timeLimit: 30
+        },
+        {
+          question: "第2問：日本の首都をひらがな5文字で！",
+          answer: "とうきょう",
+          timeLimit: 30
+        }
+      ]
     },
     {
       id: "preset_trocco_1",
@@ -130,7 +165,8 @@
           leftImg: makeSampleSvg("#1e40af", "💴", "① 渋沢栄一"),
           rightText: "津田梅子",
           rightImg: makeSampleSvg("#991b1b", "💴", "② 津田梅子"),
-          correct: "left"
+          correct: "left",
+          timeLimit: 15
         },
         {
           question: "地球から距離が近いのはどっち？",
@@ -138,15 +174,17 @@
           leftImg: makeSampleSvg("#b45309", "☀️", "① 太陽"),
           rightText: "月",
           rightImg: makeSampleSvg("#334155", "🌕", "② 月"),
-          correct: "right"
+          correct: "right",
+          timeLimit: 15
         },
         {
-          question: "パンは英語で「Bread」。では「パン」の語源になった言葉はどっちの国？",
+          question: "「パン」の語源になった言葉はどっちの国の言葉？",
           leftText: "ポルトガル語",
           leftImg: makeSampleSvg("#065f46", "🥖", "① ポルトガル"),
           rightText: "ドイツ語",
           rightImg: makeSampleSvg("#7c2d12", "🥨", "② ドイツ"),
-          correct: "left"
+          correct: "left",
+          timeLimit: 15
         }
       ]
     }
@@ -154,11 +192,15 @@
 
   class GitHubStore {
     constructor() {
-      this.members = []; // [{ id, name, passObf, createdAt }]
-      this.authorDataMap = {}; // authorId -> { authorId, authorName, updatedAt, questions: [] }
+      this.members = [];
+      this.authorDataMap = {};
       this.detectedBranch = null;
       this.isMasterUnlocked = false;
       this._loadLocalCache();
+    }
+
+    resetMasterMode() {
+      this.isMasterUnlocked = false;
     }
 
     getDefaultTimeLimit(type) {
@@ -175,11 +217,8 @@
 
     setToken(token) {
       const clean = (token || "").trim();
-      if (clean) {
-        localStorage.setItem(LS_TOKEN_KEY, clean);
-      } else {
-        localStorage.removeItem(LS_TOKEN_KEY);
-      }
+      if (clean) localStorage.setItem(LS_TOKEN_KEY, clean);
+      else localStorage.removeItem(LS_TOKEN_KEY);
     }
 
     setRepoOverride(owner, repo, branch) {
@@ -224,9 +263,7 @@
           members: this.members,
           authorDataMap: this.authorDataMap
         }));
-      } catch (_) {
-        // 容量超過時はメモリ上で維持
-      }
+      } catch (_) {}
     }
 
     async resolveDefaultBranch() {
@@ -257,7 +294,6 @@
       const token = this.getToken();
       const branch = await this.resolveDefaultBranch();
 
-      // 1. GitHub APIが使える場合はAPI経由（キャッシュ遅延なし）
       if (info.owner && info.repo) {
         const url = `https://api.github.com/repos/${encodeURIComponent(info.owner)}/${encodeURIComponent(info.repo)}/contents/${path}?ref=${encodeURIComponent(branch)}&t=${Date.now()}`;
         const headers = { Accept: "application/vnd.github+json" };
@@ -273,7 +309,6 @@
         } catch (_) {}
       }
 
-      // 2. フォールバック：同一オリジンの相対パス取得（公開GitHub Pages等）
       try {
         const res = await fetch(`./${path}?t=${Date.now()}`, { cache: "no-store" });
         if (res.ok) {
@@ -287,18 +322,13 @@
 
     async _githubPutFile(path, jsonData, message) {
       const token = this.getToken();
-      if (!token) {
-        throw new Error("NO_TOKEN");
-      }
+      if (!token) throw new Error("NO_TOKEN");
       const info = this.getRepoInfo();
-      if (!info.owner || !info.repo) {
-        throw new Error("NO_REPO");
-      }
+      if (!info.owner || !info.repo) throw new Error("NO_REPO");
       const branch = await this.resolveDefaultBranch();
       const apiUrl = `https://api.github.com/repos/${encodeURIComponent(info.owner)}/${encodeURIComponent(info.repo)}/contents/${path}`;
 
       const attemptPut = async () => {
-        // 最新のSHAを取得
         let sha = null;
         const headRes = await fetch(`${apiUrl}?ref=${encodeURIComponent(branch)}&t=${Date.now()}`, {
           headers: {
@@ -331,10 +361,7 @@
       };
 
       let res = await attemptPut();
-      if (res.status === 409) {
-        // SHA競合時は1回リトライ
-        res = await attemptPut();
-      }
+      if (res.status === 409) res = await attemptPut();
       if (!res.ok) {
         const errText = await res.text();
         throw new Error(`GitHub更新失敗 (${res.status}): ${errText}`);
@@ -401,7 +428,6 @@
       return repoJson;
     }
 
-    // メンバー一覧をGitHubから読み込む
     async fetchMembers() {
       const res = await this._githubGetFile("data/members.json");
       if (res.exists && res.data && Array.isArray(res.data.members)) {
@@ -411,7 +437,6 @@
       return this.members;
     }
 
-    // 指定した作問者のJSONを読み込む（難読化を復号して返す）
     async fetchAuthorQuestions(authorId) {
       const res = await this._githubGetFile(`data/authors/${authorId}.json`);
       if (res.exists && res.data) {
@@ -419,6 +444,7 @@
         if (parsed.payload && typeof parsed.payload === "string") {
           parsed = JSON.parse(deobfuscateText(parsed.payload));
         }
+        parsed.questions = (parsed.questions || []).map(normalizeQuestion);
         this.authorDataMap[authorId] = parsed;
         this._saveLocalCache();
         return parsed;
@@ -435,7 +461,6 @@
       return this.authorDataMap[authorId];
     }
 
-    // パスワード照合（本人 or マスターPW）
     verifyAuthorPassword(authorId, inputPassword) {
       if (this.isMasterPassword(inputPassword)) return "master";
       const member = this.members.find((m) => m.id === authorId);
@@ -444,7 +469,6 @@
       return inputPassword === realPw ? "owner" : null;
     }
 
-    // 新規作問者登録＆GitHub更新
     async registerAuthor(name, password) {
       const cleanName = name.trim();
       if (!cleanName) throw new Error("作問者名を入力してください。");
@@ -480,15 +504,12 @@
       return newMember;
     }
 
-    // 問題保存（新規・上書き）＆GitHub自動更新
     async saveAuthorQuestion(authorId, questionObj) {
       const doc = await this.fetchAuthorQuestions(authorId);
-      const idx = doc.questions.findIndex((q) => q.id === questionObj.id);
-      if (idx >= 0) {
-        doc.questions[idx] = questionObj;
-      } else {
-        doc.questions.push(questionObj);
-      }
+      const normalized = normalizeQuestion(questionObj);
+      const idx = doc.questions.findIndex((q) => q.id === normalized.id);
+      if (idx >= 0) doc.questions[idx] = normalized;
+      else doc.questions.push(normalized);
       doc.updatedAt = Date.now();
       this.authorDataMap[authorId] = doc;
       this._saveLocalCache();
@@ -496,12 +517,11 @@
       await this._githubPutFile(
         `data/authors/${authorId}.json`,
         { authorId, payload: obfuscateText(JSON.stringify(doc)) },
-        `Update question (${questionObj.title}) by ${doc.authorName}`
+        `Update question (${normalized.title}) by ${doc.authorName}`
       );
       return doc;
     }
 
-    // 問題削除＆GitHub自動更新
     async deleteAuthorQuestion(authorId, questionId) {
       const doc = await this.fetchAuthorQuestions(authorId);
       doc.questions = doc.questions.filter((q) => q.id !== questionId);
@@ -517,7 +537,6 @@
       return doc;
     }
 
-    // 管理者専用：作問者のパスワード変更
     async changeAuthorPassword(authorId, newPassword) {
       if (!newPassword) throw new Error("新しいパスワードを入力してください。");
       const member = this.members.find((m) => m.id === authorId);
@@ -528,7 +547,6 @@
       await this._githubPutFile("data/members.json", { members: this.members }, `Change password for ${member.name}`);
     }
 
-    // 管理者専用：作問者削除
     async deleteAuthor(authorId) {
       const target = this.members.find((m) => m.id === authorId);
       this.members = this.members.filter((m) => m.id !== authorId);
@@ -539,7 +557,6 @@
       await this._githubDeleteFile(`data/authors/${authorId}.json`, `Remove author file: ${authorId}`);
     }
 
-    // PC・スマホ両対応：画像ファイル自動リサイズ＆軽量圧縮
     compressImageFile(file, maxWidth = 720, quality = 0.72) {
       return new Promise((resolve, reject) => {
         if (!file) return reject(new Error("ファイルが選択されていません"));
@@ -576,7 +593,7 @@
     }
 
     getPresets() {
-      return PRESET_QUESTIONS;
+      return PRESET_QUESTIONS.map(normalizeQuestion);
     }
   }
 
