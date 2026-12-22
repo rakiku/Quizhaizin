@@ -1,0 +1,714 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>廃人サバ クイズ</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+</head>
+<body>
+  <div id="toast-container" class="toast-container"></div>
+
+  <!-- 共通ヘッダー -->
+  <header class="app-header">
+    <div class="header-left">
+      <div class="brand-logo" id="btn-brand-home" role="button" tabindex="0">
+        <span class="logo-badge">QUIZ</span>
+        <span class="logo-text">廃人サバ クイズ</span>
+      </div>
+      <span id="header-room-badge" class="room-badge hidden">合言葉: <strong id="header-room-pass">----</strong></span>
+    </div>
+    <div class="header-right">
+      <button id="btn-toggle-sound" class="icon-btn" title="サウンドON/OFF">🔊 音ON</button>
+      <button id="btn-open-github-modal" class="icon-btn" title="GitHubトークン設定">🔑 GitHubトークン</button>
+      <button id="btn-leave-room" class="icon-btn danger hidden">退出</button>
+    </div>
+  </header>
+
+  <main class="app-main">
+
+    <!-- ==================== 1. トップ画面 ==================== -->
+    <section id="view-top" class="view active">
+      <div class="top-hero-card">
+        <div class="top-title-area">
+          <span class="top-sub-badge">MULTI QUIZ STUDIO</span>
+          <h1>廃人サバ クイズ</h1>
+          <p class="subtitle">可変ボンバー・可変リーグ（手書き）・トロッコをみんなでプレイ！</p>
+        </div>
+
+        <div class="top-three-actions">
+          <button id="btn-top-create-quiz" class="top-menu-btn btn-menu-make">
+            <span class="menu-icon">📝</span>
+            <span class="menu-title">作問する</span>
+            <span class="menu-desc">問題を作成・編集・保存</span>
+          </button>
+
+          <button id="btn-top-join" class="top-menu-btn btn-menu-join">
+            <span class="menu-icon">🎮</span>
+            <span class="menu-title">参加する</span>
+            <span class="menu-desc">回答者・観戦者として入室</span>
+          </button>
+
+          <button id="btn-top-host" class="top-menu-btn btn-menu-host">
+            <span class="menu-icon">🎙️</span>
+            <span class="menu-title">出題する</span>
+            <span class="menu-desc">部屋を立てて司会進行</span>
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== 2A. 参加する画面 ==================== -->
+    <section id="view-join" class="view">
+      <div class="narrow-card">
+        <div class="card-header-row">
+          <h2>🎮 部屋に参加する</h2>
+          <button id="btn-join-back" class="btn btn-sm btn-outline">← 戻る</button>
+        </div>
+
+        <div class="form-group">
+          <label for="input-join-password">部屋のパスワード（出題者から聞いた合言葉）</label>
+          <input type="text" id="input-join-password" placeholder="例：haijin01" maxlength="32" autocomplete="off">
+        </div>
+
+        <div class="form-group">
+          <label for="input-join-name">仮の表示名（出題者が後から変更・確定します）</label>
+          <input type="text" id="input-join-name" placeholder="例：らきく" maxlength="16">
+        </div>
+
+        <div class="form-group">
+          <label>アバター選択</label>
+          <div id="join-avatar-selector" class="avatar-selector"></div>
+        </div>
+
+        <div class="form-group">
+          <label>参加タイプを選択（ゲーム中も切り替え可能）</label>
+          <div class="join-role-checks">
+            <label class="role-check-box">
+              <input type="radio" name="join-role" value="player" checked>
+              <div class="role-check-card">
+                <span class="rc-icon">✍️</span>
+                <strong>回答者として参加する</strong>
+              </div>
+            </label>
+            <label class="role-check-box">
+              <input type="radio" name="join-role" value="spectator">
+              <div class="role-check-card">
+                <span class="rc-icon">👀</span>
+                <strong>観戦者として参加する</strong>
+              </div>
+            </label>
+          </div>
+        </div>
+
+        <button id="btn-exec-join" class="btn btn-primary btn-lg full-width">入室する</button>
+      </div>
+    </section>
+
+    <!-- ==================== 2B. 出題する（部屋作成）画面 ==================== -->
+    <section id="view-host-setup" class="view">
+      <div class="narrow-card">
+        <div class="card-header-row">
+          <h2>🎙️ 出題者として部屋を作る</h2>
+          <button id="btn-host-setup-back" class="btn btn-sm btn-outline">← 戻る</button>
+        </div>
+
+        <div class="form-group">
+          <label for="input-create-room-password">部屋のパスワード（参加者に教える合言葉）</label>
+          <div class="input-with-btn">
+            <input type="text" id="input-create-room-password" placeholder="例：haijin777" maxlength="32" autocomplete="off">
+            <button id="btn-random-room-pass" class="btn btn-secondary btn-sm" type="button">🎲 ランダム</button>
+          </div>
+          <p class="hint-text">※好きな合言葉を決められます。参加者はこのパスワードを入力して入室します。</p>
+        </div>
+
+        <div class="form-group">
+          <label for="input-host-name">出題者名</label>
+          <input type="text" id="input-host-name" value="出題者" maxlength="16">
+        </div>
+
+        <button id="btn-exec-create-room" class="btn btn-primary btn-lg full-width">このパスワードで部屋を作成</button>
+      </div>
+    </section>
+
+    <!-- ==================== 3. 作問フロー ==================== -->
+    <!-- 3-1. 作る人（メンバー一覧）画面 -->
+    <section id="view-maker-authors" class="view">
+      <div class="editor-container">
+        <div class="editor-topbar">
+          <button id="btn-authors-back-top" class="btn btn-outline btn-sm">← トップへ戻る</button>
+          <h2>👤 作る人を選ぶ</h2>
+          <div class="editor-topbar-actions">
+            <button id="btn-reload-github" class="btn btn-secondary btn-sm">🔄 最新読込</button>
+            <button id="btn-master-login" class="btn btn-warning btn-sm">👑 管理者ログイン</button>
+          </div>
+        </div>
+
+        <div id="master-mode-banner" class="master-banner hidden">
+          <span>👑 <strong>全体管理者モード中</strong>：全員のフォルダ閲覧・編集・パスワード変更・削除が可能です。</span>
+          <button id="btn-master-logout" class="btn btn-sm btn-outline">終了</button>
+        </div>
+
+        <div class="author-directory-box">
+          <div class="directory-header">
+            <div>
+              <h3>廃人サバ作問メンバー</h3>
+              <p class="hint-text">自分の名前をタップし、パスワードを入力してください。</p>
+            </div>
+            <div class="directory-actions">
+              <button id="btn-open-new-author" class="btn btn-primary btn-sm">＋ 新規作問者を登録</button>
+            </div>
+          </div>
+          <div id="author-directory-list" class="author-card-list"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3-2. ジャンル選択画面（5ボンバー / 5リーグ / トロッコ） -->
+    <section id="view-maker-genres" class="view">
+      <div class="editor-container">
+        <div class="editor-topbar">
+          <h2>📝 作問する（作：<span id="genre-author-name"></span>）</h2>
+          <button id="btn-genres-back-authors" class="btn btn-outline btn-sm">戻る</button>
+        </div>
+
+        <div class="genre-select-grid">
+          <button class="genre-big-card card-bomber" data-genre="bomber">
+            <span class="g-icon">💣</span>
+            <strong>5ボンバー（可変）</strong>
+            <small>テキスト答え一覧 ／ 画像パネル形式</small>
+          </button>
+          <button class="genre-big-card card-league" data-genre="league">
+            <span class="g-icon">✍️</span>
+            <strong>5リーグ（可変）</strong>
+            <small>手書き文字完成クイズ</small>
+          </button>
+          <button class="genre-big-card card-trocco" data-genre="trocco">
+            <span class="g-icon">🛒</span>
+            <strong>トロッコ</strong>
+            <small>左右2択連続アドベンチャー</small>
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3-3. 問題ファイル一覧画面 -->
+    <section id="view-maker-files" class="view">
+      <div class="editor-container">
+        <div class="editor-topbar">
+          <h2>📂 <span id="files-genre-label">5ボンバー</span> <small>作：<span id="files-author-name"></span></small></h2>
+          <button id="btn-files-back-genres" class="btn btn-outline btn-sm">戻る</button>
+        </div>
+
+        <div class="files-list-box">
+          <div id="maker-files-list" class="files-card-list"></div>
+          <div class="files-bottom-bar">
+            <button id="btn-new-question-file" class="btn btn-primary btn-lg full-width">＋ 新規作成</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3-4. 各ゲーム作問エディタ画面 -->
+    <section id="view-maker-edit" class="view">
+      <div class="editor-container">
+        <div class="editor-topbar">
+          <h2 id="edit-screen-title">問題編集</h2>
+          <button id="btn-edit-cancel" class="btn btn-outline btn-sm">← ファイル一覧へ戻る</button>
+        </div>
+
+        <div class="edit-form-card">
+          <div class="form-grid-2">
+            <div class="form-group">
+              <label for="edit-q-title">保存ファイル名（例：ボンバー1）</label>
+              <input type="text" id="edit-q-title" placeholder="例：ボンバー1" maxlength="40">
+            </div>
+            <div class="form-group">
+              <label for="edit-q-timelimit">制限時間（秒）<small id="edit-timelimit-default-note"></small></label>
+              <input type="number" id="edit-q-timelimit" min="5" max="600" placeholder="デフォルト値を使用">
+            </div>
+          </div>
+
+          <!-- ★ ボンバー作問エリア ★ -->
+          <div id="editor-area-bomber" class="hidden">
+            <div class="form-group">
+              <label>問題形式を選ぶ</label>
+              <div class="bomber-format-switch">
+                <label class="format-radio">
+                  <input type="radio" name="bomber-format" value="text" checked>
+                  <span>📝 テキスト形式（お題＋答え一覧）</span>
+                </label>
+                <label class="format-radio">
+                  <input type="radio" name="bomber-format" value="image">
+                  <span>🖼️ 画像形式（可変枚数パネル）</span>
+                </label>
+              </div>
+            </div>
+
+            <div class="form-group">
+              <label for="edit-bomber-question">問題文（お題）</label>
+              <input type="text" id="edit-bomber-question" placeholder="例：山手線の駅名を10個答えよ">
+            </div>
+
+            <!-- ボンバー：テキスト形式 -->
+            <div id="edit-bomber-text-fields">
+              <div class="form-group">
+                <label for="edit-bomber-target-count">必要な正解数（枠数・可変）</label>
+                <input type="number" id="edit-bomber-target-count" min="1" max="30" value="5">
+              </div>
+              <div class="form-group">
+                <label for="edit-bomber-answers-raw">答え一覧（1行に1つずつ入力・いくつでも登録可能）</label>
+                <textarea id="edit-bomber-answers-raw" rows="8" placeholder="東京&#10;神田&#10;秋葉原&#10;御徒町&#10;上野&#10;..."></textarea>
+                <p class="hint-text">※出題時はここに入れたすべての候補がボタン一覧として出題者画面に並びます。</p>
+              </div>
+            </div>
+
+            <!-- ボンバー：画像形式（可変） -->
+            <div id="edit-bomber-image-fields" class="hidden">
+              <div class="sub-toolbar">
+                <strong>画像パネル一覧（枚数は自由に追加・削除できます）</strong>
+                <button id="btn-add-bomber-img-slot" class="btn btn-sm btn-primary" type="button">＋ 画像枠を追加</button>
+              </div>
+              <div id="edit-bomber-image-slots" class="bomber-img-slots-editor"></div>
+            </div>
+          </div>
+
+          <!-- ★ リーグ作問エリア ★ -->
+          <div id="editor-area-league" class="hidden">
+            <div class="form-group">
+              <label for="edit-league-question">問題文</label>
+              <textarea id="edit-league-question" rows="3" placeholder="例：日本の首都といえば？（漢字またはひらがな5文字など）"></textarea>
+            </div>
+            <div class="form-group">
+              <label for="edit-league-answer">答え（文字数に合わせて回答枠が自動可変します）</label>
+              <input type="text" id="edit-league-answer" placeholder="例：とうきょう" maxlength="20">
+              <p class="hint-text">現在の文字数：<strong id="edit-league-char-preview">0</strong> 枠</p>
+            </div>
+          </div>
+
+          <!-- ★ トロッコ作問エリア ★ -->
+          <div id="editor-area-trocco" class="hidden">
+            <div class="sub-toolbar">
+              <strong>連続出題リスト（1問目〜順番に出題されます）</strong>
+              <button id="btn-add-trocco-step" class="btn btn-sm btn-primary" type="button">＋ 問題を追加</button>
+            </div>
+            <div id="edit-trocco-steps" class="trocco-steps-editor"></div>
+          </div>
+
+          <div class="edit-save-footer">
+            <button id="btn-save-question-github" class="btn btn-primary btn-lg full-width">💾 保存してGitHubに自動更新</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== 4. ロビー待機画面 ==================== -->
+    <section id="view-lobby" class="view">
+      <div class="lobby-layout">
+        <!-- 左：参加者・チーム・席順管理 -->
+        <div class="lobby-col">
+          <div class="card">
+            <div class="card-header-row">
+              <h2>🏠 待機ロビー</h2>
+              <button id="btn-copy-room-pass" class="btn btn-sm btn-secondary">📋 合言葉をコピー</button>
+            </div>
+            <div class="room-code-display">
+              <span>部屋のパスワード：</span>
+              <strong id="lobby-room-pass">------</strong>
+            </div>
+
+            <!-- チームモード設定 -->
+            <div class="team-settings-box">
+              <div class="setting-row">
+                <label>チーム形式：</label>
+                <select id="select-team-mode" class="host-only-control">
+                  <option value="coop">1チーム協力モード</option>
+                  <option value="versus">複数チーム対戦モード</option>
+                </select>
+                <span id="display-team-mode" class="guest-only-badge"></span>
+              </div>
+              <div id="lobby-teams-list" class="teams-list"></div>
+              <button id="btn-add-team" class="btn btn-sm btn-outline host-only-control">＋ チームを追加</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header-row">
+              <h3>👥 参加者・席順管理</h3>
+              <button id="btn-guest-toggle-role-lobby" class="btn btn-sm btn-outline guest-only-control">🔄 回答者⇔観戦者 切替</button>
+            </div>
+            <p class="hint-text host-only-control">※出題者は参加者の名前変更（確定ロック）・回答者⇔観戦者切替・チーム移動・▲▼席移動が可能です。</p>
+            <div id="lobby-participants" class="participants-list"></div>
+          </div>
+        </div>
+
+        <!-- 右：出題問題選択（ホスト） / 待機表示（ゲスト） -->
+        <div class="lobby-col">
+          <div id="host-stage-launcher" class="card host-only-control">
+            <h2>🎬 出題する問題を選ぶ</h2>
+            <div class="launcher-source-tabs">
+              <button class="tab-btn active" data-source="authors">📁 作問者フォルダ</button>
+              <button class="tab-btn" data-source="presets">🎁 サンプル問題</button>
+            </div>
+
+            <div id="launcher-authors-panel" class="launcher-panel">
+              <div id="launcher-author-list" class="author-card-list compact"></div>
+              <div id="launcher-author-questions" class="hidden">
+                <div class="sub-header">
+                  <button id="btn-back-launcher-authors" class="btn btn-sm btn-outline">← 作問者一覧に戻る</button>
+                  <strong id="launcher-selected-author-name"></strong>
+                </div>
+                <div id="launcher-questions-container" class="question-cards-grid"></div>
+              </div>
+            </div>
+
+            <div id="launcher-presets-panel" class="launcher-panel hidden">
+              <div id="launcher-presets-container" class="question-cards-grid"></div>
+            </div>
+          </div>
+
+          <div id="guest-waiting-panel" class="card guest-only-panel">
+            <div class="waiting-animation">
+              <div class="spinner"></div>
+              <h3>出題者が問題を選んでいます...</h3>
+              <p>このまま画面を開いたままお待ちください。</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== 5. ゲーム本番画面（ネプリーグ風） ==================== -->
+    <section id="view-game" class="view">
+      <!-- 共通スコア＆タイマーバー -->
+      <div class="nepu-top-hud">
+        <div id="game-scoreboard" class="nepu-scoreboard"></div>
+        <div class="nepu-hud-center">
+          <span id="game-mode-badge" class="nepu-mode-tag">GAME</span>
+          <strong id="game-question-title">タイトル</strong>
+        </div>
+        <div class="nepu-hud-right">
+          <button id="btn-game-self-toggle-role" class="btn btn-sm btn-outline guest-only-control" title="自分の陣営を切り替え">🔄 観戦⇔回答</button>
+          <div class="nepu-timer-plate">
+            <span class="t-lbl">TIME</span>
+            <strong id="game-timer-value" class="t-val">--</strong>
+          </div>
+        </div>
+      </div>
+
+      <!-- ホスト進行バー -->
+      <div id="host-game-toolbar" class="host-toolbar hidden">
+        <div class="toolbar-left">
+          <button id="btn-host-start-timer" class="btn btn-sm btn-primary">▶ スタート</button>
+          <button id="btn-host-pause-timer" class="btn btn-sm btn-secondary">⏸ 停止</button>
+          <button id="btn-host-reset-timer" class="btn btn-sm btn-outline">↺ 時間リセット</button>
+          <div class="inline-time-override">
+            <input type="number" id="input-host-override-time" min="5" max="600" placeholder="秒">
+            <button id="btn-host-apply-time" class="btn btn-sm btn-outline">時間変更</button>
+          </div>
+        </div>
+        <div class="toolbar-right">
+          <select id="select-score-adjust-team"></select>
+          <button id="btn-score-plus" class="btn btn-sm btn-primary">+10pt</button>
+          <button id="btn-score-minus" class="btn btn-sm btn-danger">-10pt</button>
+          <button id="btn-host-manage-roles-ingame" class="btn btn-sm btn-secondary">👥 参加切替</button>
+          <button id="btn-host-back-lobby" class="btn btn-sm btn-outline">🏠 ロビーへ</button>
+        </div>
+      </div>
+
+      <!-- ★ A：ファイブボンバー風ステージ ★ -->
+      <div id="stage-bomber" class="nepu-stage stage-bomber hidden">
+        <div class="nepu-question-plate bomber-plate">
+          <span class="q-emblem">BOMB</span>
+          <h2 id="bomber-question-text">ここに問題が表示されます</h2>
+          <span id="bomber-progress-badge" class="q-counter">0 / 5</span>
+        </div>
+
+        <!-- 導火線＆巨大爆弾レール -->
+        <div class="bomber-fuse-bar">
+          <div class="fuse-track">
+            <div id="bomber-fuse-fill" class="fuse-fill"></div>
+            <div id="bomber-fuse-spark" class="fuse-spark">💣</div>
+          </div>
+          <div id="bomber-turn-announce" class="turn-spotlight-text">待機中</div>
+        </div>
+
+        <!-- テキスト形式：縦パイプ群（スネーク折り返し） -->
+        <div id="bomber-pipes-container" class="bomber-pipes-stage"></div>
+
+        <!-- 画像形式：可変枚数パネル -->
+        <div id="bomber-images-container" class="bomber-images-stage hidden"></div>
+
+        <!-- 出題者操作卓（図説準拠） -->
+        <div id="host-bomber-console" class="host-console bomber-console hidden">
+          <div class="console-answers-box">
+            <h4>📋 答え一覧（押した答えが現在の枠に埋まります）</h4>
+            <div id="bomber-answer-buttons" class="answer-chips-grid"></div>
+          </div>
+          <div class="console-right-box">
+            <div class="console-preview-mini">
+              <span>現在ターン：</span><strong id="bomber-console-current-player">-</strong>
+            </div>
+            <div class="free-correct-row">
+              <input type="text" id="input-bomber-free-answer" placeholder="別解入力（空なら「正解！」）">
+              <button id="btn-bomber-correct" class="btn btn-correct-big">⭕ 正解</button>
+            </div>
+            <button id="btn-bomber-wrong" class="btn btn-wrong-big">❌ 不正解</button>
+            <div class="console-finish-row">
+              <button id="btn-bomber-force-clear" class="btn btn-sm btn-primary">🎉 クリア</button>
+              <button id="btn-bomber-force-explode" class="btn btn-sm btn-danger">💥 爆発</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ★ B：ファイブリーグ風ステージ ★ -->
+      <div id="stage-league" class="nepu-stage stage-league hidden">
+        <div class="nepu-question-plate league-plate">
+          <span class="q-emblem">LEAGUE</span>
+          <h2 id="league-question-text">問題文がここに表示されます</h2>
+          <span id="league-char-count" class="q-counter">5文字</span>
+        </div>
+
+        <!-- 横並び手書きボックス（赤背景白字／青背景白字） -->
+        <div id="league-boxes-container" class="league-boxes-stage"></div>
+
+        <!-- 回答者用：手書きキャンバス -->
+        <div id="player-league-draw-area" class="league-draw-panel hidden">
+          <div class="draw-header">
+            <strong id="league-my-slot-label">担当枠：1文字目</strong>
+            <div id="league-slot-switcher" class="slot-switcher hidden"></div>
+          </div>
+          <div class="canvas-wrapper">
+            <canvas id="league-canvas" width="320" height="320"></canvas>
+            <div id="league-lock-overlay" class="lock-overlay hidden">🔒 回答ロック済み</div>
+          </div>
+          <div class="draw-tools">
+            <button id="btn-canvas-pen" class="btn btn-sm btn-primary">✏️ ペン</button>
+            <button id="btn-canvas-eraser" class="btn btn-sm btn-secondary">🧽 消す</button>
+            <button id="btn-canvas-clear" class="btn btn-sm btn-outline">🗑️ 全消</button>
+            <button id="btn-league-lock" class="btn btn-lg btn-correct-big">🔒 ロック</button>
+          </div>
+        </div>
+
+        <!-- 出題者用：個別オープン（赤/青選択）＆一括開示 -->
+        <div id="host-league-console" class="host-console league-console hidden">
+          <div class="judge-mode-group">
+            <span>開く時の判定を選択：</span>
+            <button id="btn-league-mode-correct" class="btn judge-toggle active-correct">⭕ 正解（赤背景白字）</button>
+            <button id="btn-league-mode-wrong" class="btn judge-toggle">❌ 不正解（青背景白字）</button>
+          </div>
+          <p class="hint-text">※上の各ボックスをクリックすると選んだ判定で開きます。開いた後でもクリックすると赤⇔青を切り替えられます。</p>
+          <div class="bulk-open-row">
+            <button id="btn-league-reveal-all" class="btn btn-primary">✨ 一括開示ボタン</button>
+            <button id="btn-league-judge-team-win" class="btn btn-correct-big">🎉 正解ファンファーレ！</button>
+            <button id="btn-league-judge-team-lose" class="btn btn-wrong-big">💥 不正解ブザー</button>
+          </div>
+          <div class="league-correct-answer-hint">
+            登録されている正解：<strong id="league-host-answer-memo"></strong>
+          </div>
+        </div>
+      </div>
+
+      <!-- ★ C：トロッコアドベンチャー風ステージ ★ -->
+      <div id="stage-trocco" class="nepu-stage stage-trocco hidden">
+        <div class="trocco-cave-backdrop">
+          <div class="trocco-progress-steps" id="trocco-progress-steps"></div>
+          <div class="trocco-rail-scene" id="trocco-rail-scene">
+            <div class="tunnel-arch"></div>
+            <div class="rail-perspective">
+              <div class="rail-branch branch-left"></div>
+              <div class="rail-branch branch-right"></div>
+            </div>
+            <div id="trocco-cart" class="trocco-cart pos-center">🛒</div>
+          </div>
+        </div>
+
+        <div class="nepu-question-plate trocco-plate">
+          <span class="q-emblem" id="trocco-q-num">第1問</span>
+          <h2 id="trocco-question-text">問題文がここに表示されます</h2>
+        </div>
+
+        <!-- 左右2択パネル（左右盲配慮：矢印＋文字を大きく表示） -->
+        <div class="trocco-choices-grid">
+          <button id="btn-trocco-left" class="trocco-choice-card choice-left" data-side="left">
+            <div class="direction-banner left-banner">
+              <span class="dir-arrow">⬅️</span>
+              <span class="dir-text">左（①）</span>
+            </div>
+            <div id="trocco-left-media" class="trocco-media"></div>
+            <div id="trocco-left-label" class="trocco-label">選択肢1</div>
+            <div class="vote-count-bar">
+              <span>票数：<strong id="trocco-left-count">0</strong></span>
+              <div id="trocco-left-voters" class="voter-badges"></div>
+            </div>
+          </button>
+
+          <button id="btn-trocco-right" class="trocco-choice-card choice-right" data-side="right">
+            <div class="direction-banner right-banner">
+              <span class="dir-text">右（②）</span>
+              <span class="dir-arrow">➡️</span>
+            </div>
+            <div id="trocco-right-media" class="trocco-media"></div>
+            <div id="trocco-right-label" class="trocco-label">選択肢2</div>
+            <div class="vote-count-bar">
+              <span>票数：<strong id="trocco-right-count">0</strong></span>
+              <div id="trocco-right-voters" class="voter-badges"></div>
+            </div>
+          </button>
+        </div>
+
+        <div id="host-trocco-console" class="host-console trocco-console hidden">
+          <button id="btn-trocco-resolve" class="btn btn-primary">🚂 多数決を確定してトロッコ発進！</button>
+          <button id="btn-trocco-next" class="btn btn-secondary hidden">➡ 次の問題へ</button>
+        </div>
+      </div>
+
+      <!-- クリア / 爆発 / 落下オーバーレイ -->
+      <div id="game-result-overlay" class="result-overlay hidden">
+        <div class="result-box">
+          <div id="result-emoji" class="result-emoji">🎉</div>
+          <h2 id="result-title">CLEAR!</h2>
+          <p id="result-detail"></p>
+          <button id="btn-close-result-overlay" class="btn btn-primary">閉じる</button>
+        </div>
+      </div>
+
+      <!-- リアクションバー -->
+      <div id="floating-reactions" class="floating-reactions"></div>
+      <div class="reaction-bar">
+        <span>リアクション：</span>
+        <button class="reaction-btn" data-emoji="👏">👏</button>
+        <button class="reaction-btn" data-emoji="🔥">🔥</button>
+        <button class="reaction-btn" data-emoji="😂">😂</button>
+        <button class="reaction-btn" data-emoji="😮">😮</button>
+        <button class="reaction-btn" data-emoji="💣">💣</button>
+        <button class="reaction-btn" data-emoji="🛒">🛒</button>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- ==================== モーダル群 ==================== -->
+
+  <!-- 1. GitHubトークン設定モーダル -->
+  <div id="modal-github" class="modal hidden">
+    <div class="modal-backdrop" data-close="modal-github"></div>
+    <div class="modal-content">
+      <div class="modal-header">
+        <h3>🔑 GitHub 自動更新設定</h3>
+        <button class="modal-close" data-close="modal-github">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="hint-text">GitHub Pages上のリポジトリ（ユーザー名・リポジトリ名）はURLから自動判別します。更新を行う端末のみPersonal Access Tokenを入力してください。</p>
+        <div class="form-group">
+          <label for="input-gh-token">GitHub Personal Access Token</label>
+          <input type="password" id="input-gh-token" placeholder="ghp_... または github_pat_...">
+        </div>
+        <div class="detected-repo-box">
+          <div>自動検出リポジトリ：<strong id="detected-repo-display">検出中...</strong></div>
+          <details class="repo-override-details">
+            <summary>ローカルテスト等で手動指定する場合</summary>
+            <div class="form-grid-2" style="margin-top:8px;">
+              <input type="text" id="input-gh-owner" placeholder="ユーザー名">
+              <input type="text" id="input-gh-repo" placeholder="リポジトリ名">
+            </div>
+            <input type="text" id="input-gh-branch" placeholder="ブランチ名 (例: main)" style="margin-top:8px;">
+          </details>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button id="btn-clear-gh-token" class="btn btn-danger btn-sm">トークン削除</button>
+        <button id="btn-save-gh-token" class="btn btn-primary">保存して接続テスト</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 2. パスワード認証モーダル（メンバーログイン / 管理者ログイン） -->
+  <div id="modal-password" class="modal hidden">
+    <div class="modal-backdrop" data-close="modal-password"></div>
+    <div class="modal-content modal-sm">
+      <div class="modal-header">
+        <h3 id="modal-pw-title">🔒 パスワード入力</h3>
+        <button class="modal-close" data-close="modal-password">✕</button>
+      </div>
+      <div class="modal-body">
+        <p id="modal-pw-desc" class="hint-text"></p>
+        <div class="form-group">
+          <input type="password" id="input-modal-pw" placeholder="パスワードを入力" autocomplete="off">
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-outline" data-close="modal-password">キャンセル</button>
+        <button id="btn-modal-pw-submit" class="btn btn-primary">開く</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 3. 新規作問者登録モーダル -->
+  <div id="modal-new-author" class="modal hidden">
+    <div class="modal-backdrop" data-close="modal-new-author"></div>
+    <div class="modal-content modal-sm">
+      <div class="modal-header">
+        <h3>👤 新規作問者を登録</h3>
+        <button class="modal-close" data-close="modal-new-author">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-group">
+          <label for="input-new-author-name">作問者名</label>
+          <input type="text" id="input-new-author-name" placeholder="例：らきく" maxlength="20">
+        </div>
+        <div class="form-group">
+          <label for="input-new-author-pw">フォルダ用パスワード</label>
+          <input type="password" id="input-new-author-pw" placeholder="他の人に見られないためのPW" maxlength="32">
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-outline" data-close="modal-new-author">キャンセル</button>
+        <button id="btn-submit-new-author" class="btn btn-primary">登録して保存</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 4. 管理者用：メンバーパスワード変更モーダル -->
+  <div id="modal-change-pw" class="modal hidden">
+    <div class="modal-backdrop" data-close="modal-change-pw"></div>
+    <div class="modal-content modal-sm">
+      <div class="modal-header">
+        <h3>🔑 パスワード変更（<span id="change-pw-target-name"></span>）</h3>
+        <button class="modal-close" data-close="modal-change-pw">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-group">
+          <label for="input-change-new-pw">新しいパスワード</label>
+          <input type="password" id="input-change-new-pw" placeholder="新しいパスワードを入力">
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-outline" data-close="modal-change-pw">キャンセル</button>
+        <button id="btn-submit-change-pw" class="btn btn-primary">変更してGitHub更新</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 5. ゲーム中：出題者用 参加陣営切替モーダル -->
+  <div id="modal-ingame-roles" class="modal hidden">
+    <div class="modal-backdrop" data-close="modal-ingame-roles"></div>
+    <div class="modal-content">
+      <div class="modal-header">
+        <h3>👥 ゲーム中の回答者・観戦者 切り替え</h3>
+        <button class="modal-close" data-close="modal-ingame-roles">✕</button>
+      </div>
+      <div class="modal-body">
+        <div id="ingame-roles-list" class="participants-list"></div>
+      </div>
+    </div>
+  </div>
+
+  <script src="sound.js"></script>
+  <script src="github-store.js"></script>
+  <script src="network.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
