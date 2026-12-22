@@ -1,5 +1,5 @@
 /* =========================================================
-   app.js : 廃人サバ クイズ メインコントローラー（完全改修版）
+   app.js : 廃人サバ クイズ メインコントローラー（チラつき修正版）
    ========================================================= */
 (function () {
   const AVATARS = ["😀", "😎", "🦊", "🐱", "🐼", "🐸", "🦁", "🐰", "🐲", "👻", "🤖", "🌟"];
@@ -21,13 +21,11 @@
     myLeagueSlotIdx: 0,
     timerInterval: null,
     troccoResolveTimeout: null,
-    // 席D&D（出題者）＆タップ入替補助
     dragSrcPlayerIdx: null,
-    // 席交換モーダル（回答者）
     pendingSwapFromPeerId: null,
-    // 爆弾の直前ターン位置（5→5跳ね返り判定用）
     lastBomberTurnIdx: -1,
-    // トロッコ3D Canvas アニメーション状態
+    renderedBomberQuestionKey: "",
+    renderedLeagueOpenedSet: new Set(),
     troccoAnimOffset: 0,
     troccoAnimRaf: null,
     troccoFallProgress: 0
@@ -37,12 +35,12 @@
     return {
       roomPassword: roomPass,
       hostName: hostName || "出題者",
-      phase: "lobby", // 'lobby' | 'playing'
+      phase: "lobby",
       teamMode: "coop",
       teams: [
         { id: "team_1", name: "チャレンジチーム", color: TEAM_COLORS[0], score: 0 }
       ],
-      participants: [], // { peerId, name, nameLockedByHost, avatar, role: 'player'|'spectator', teamId }
+      participants: [],
       game: null
     };
   }
@@ -92,7 +90,6 @@
     return roomState.participants.filter((p) => p.role === "player");
   }
 
-  // スネーク折り返し（5人10問 → 0,1,2,3,4,4,3,2,1,0）
   function buildSnakeOrder(playerCount, totalSlots) {
     if (playerCount <= 0) return Array(totalSlots).fill(0);
     const order = [];
@@ -194,7 +191,6 @@
       if (e.key === "Enter") $("btn-modal-pw-submit").click();
     });
 
-    // 席交換同意モーダル
     $("btn-swap-accept").addEventListener("click", () => {
       if (!ui.pendingSwapFromPeerId) return;
       window.quizNet.sendToHost({
@@ -261,7 +257,6 @@
   function bindTopAndAuthFlow() {
     $("btn-top-create-quiz").addEventListener("click", async () => {
       window.soundEngine.play("click");
-      // 作問画面に入るときは毎回通常モード（管理者OFF）から始める
       window.githubStore.resetMasterMode();
       switchView("view-maker-authors");
       renderAuthorDirectory();
@@ -359,7 +354,7 @@
   }
 
   // =========================================================
-  // 作問フロー（管理者誤発動防止 ＋ 全ジャンル連続問題steps対応）
+  // 作問フロー
   // =========================================================
   function bindMakerFlow() {
     $("btn-authors-back-top").addEventListener("click", () => {
@@ -367,7 +362,6 @@
       switchView("view-top");
     });
 
-    // 最新読込を押したときは必ず通常モード（管理者OFF）を保証
     $("btn-reload-github").addEventListener("click", async () => {
       window.githubStore.resetMasterMode();
       try {
@@ -458,7 +452,6 @@
     $("btn-new-question-file").addEventListener("click", () => openQuestionEditor(null));
     $("btn-edit-cancel").addEventListener("click", () => openGenreFilesScreen());
 
-    // ステップ追加ボタン（全ジャンル）
     $("btn-add-bomber-step").addEventListener("click", () => {
       ui.editingSteps.push(createEmptyStep("bomber"));
       renderBomberStepsEditor();
@@ -569,7 +562,6 @@
         if (window.githubStore.isMasterUnlocked) {
           openAuthorGenreScreen(m);
         } else {
-          // 個別フォルダを開く際、マスターPWでもそのフォルダだけ開く（全体管理者モードには勝手に切り替えない）
           askPasswordModal(`🔒 ${m.name} のフォルダ`, "この作問者のパスワードを入力してください。", (pw) => {
             const auth = window.githubStore.verifyAuthorPassword(m.id, pw);
             if (!auth) return toast("パスワードが違います。", "error");
@@ -1012,6 +1004,16 @@
     renderRoomState();
   }
 
+  function broadcastTimerSync() {
+    if (!window.quizNet.isHost || !roomState.game) return;
+    window.quizNet.broadcast({
+      type: "TIMER_SYNC",
+      timeLeft: roomState.game.timeLeft,
+      timerRunning: roomState.game.timerRunning
+    });
+    updateTimerDisplayOnly();
+  }
+
   function broadcastSound(name, opt = false) {
     window.soundEngine.play(name, opt);
     if (window.quizNet.isHost) {
@@ -1028,7 +1030,6 @@
     roomState.participants[idxA] = roomState.participants[idxB];
     roomState.participants[idxB] = tmp;
 
-    // もし準備段階の5リーグなら担当枠の割当も即時更新
     const g = roomState.game;
     if (g && !g.started && g.type === "league") {
       const players = getActivePlayers();
@@ -1069,7 +1070,6 @@
         }
         broadcastRoomState();
       } else if (msg.type === "SELF_TOGGLE_ROLE") {
-        // 観戦⇔回答の切り替えはロビーでのみ許可
         if (roomState.phase !== "lobby") return;
         const p = roomState.participants.find((x) => x.peerId === senderPeerId);
         if (p) {
@@ -1077,7 +1077,6 @@
           broadcastRoomState();
         }
       } else if (msg.type === "SWAP_REQUEST") {
-        // 準備段階のみ有効
         if (roomState.phase !== "playing" || !roomState.game || roomState.game.started) return;
         const fromP = roomState.participants.find((p) => p.peerId === senderPeerId);
         const toP = roomState.participants.find((p) => p.peerId === msg.targetPeerId);
@@ -1107,7 +1106,6 @@
         const g = roomState.game;
         if (!g || g.type !== "league" || !g.started) return;
         const slot = g.slots[msg.slotIdx];
-        // 一度ロックされた枠は二度と解除・上書きできない
         if (!slot || slot.locked || slot.opened) return;
         slot.drawing = msg.dataUrl;
         slot.locked = !!msg.locked;
@@ -1139,7 +1137,6 @@
       if (msg.type === "STATE_SYNC") {
         const prevPhase = roomState.phase;
         roomState = msg.state;
-        // 問題が始まったら保留中の席交換モーダルを自動で閉じる
         if (roomState.game && roomState.game.started) {
           ui.pendingSwapFromPeerId = null;
           closeModal("modal-seat-swap");
@@ -1149,6 +1146,12 @@
           else switchView("view-lobby");
         }
         renderRoomState();
+      } else if (msg.type === "TIMER_SYNC") {
+        if (roomState.game) {
+          roomState.game.timeLeft = msg.timeLeft;
+          roomState.game.timerRunning = msg.timerRunning;
+          updateTimerDisplayOnly();
+        }
       } else if (msg.type === "SWAP_PROMPT") {
         if (roomState.game && roomState.game.started) return;
         ui.pendingSwapFromPeerId = msg.fromPeerId;
@@ -1169,7 +1172,7 @@
   }
 
   // =========================================================
-  // ロビー画面（観戦切替はロビーのみ）
+  // ロビー画面
   // =========================================================
   function bindLobbyFlow() {
     $("btn-copy-room-pass").addEventListener("click", () => {
@@ -1446,6 +1449,8 @@
     roomState.phase = "playing";
     roomState.game = buildStepGameObject(question, 0, players);
     ui.lastBomberTurnIdx = -1;
+    ui.renderedBomberQuestionKey = "";
+    ui.renderedLeagueOpenedSet = new Set();
     switchView("view-game");
     hide($("game-result-overlay"));
     broadcastSound("click");
@@ -1465,7 +1470,7 @@
       steps,
       stepIdx,
       totalSteps: steps.length,
-      started: false, // 準備段階：false → スタート押下で true ＆ タイマー開始
+      started: false,
       timeLimit: defTime,
       timeLeft: defTime,
       timerRunning: false
@@ -1514,7 +1519,6 @@
       };
     }
 
-    // trocco
     return {
       ...base,
       stepIndex: stepIdx,
@@ -1535,6 +1539,8 @@
     const players = getActivePlayers();
     roomState.game = buildStepGameObject(g.sourceQuestion, g.stepIdx + 1, players);
     ui.lastBomberTurnIdx = -1;
+    ui.renderedBomberQuestionKey = "";
+    ui.renderedLeagueOpenedSet = new Set();
     hide($("game-result-overlay"));
     window.quizNet.broadcast({ type: "CLOSE_RESULT_OVERLAY" });
     broadcastSound("click");
@@ -1545,7 +1551,7 @@
     if (!window.quizNet.isHost || !roomState.game) return;
     stopHostTimer();
     roomState.game.timerRunning = true;
-    broadcastRoomState();
+    broadcastTimerSync();
 
     ui.timerInterval = setInterval(() => {
       const g = roomState.game;
@@ -1556,7 +1562,8 @@
       if (g.timeLeft > 0) {
         g.timeLeft -= 1;
         if (g.timeLeft > 0) broadcastSound("tick", g.timeLeft <= 10);
-        broadcastRoomState();
+        // パネルをチカチカ再描画させないため、タイマー数値と爆弾状態だけを軽量同期
+        broadcastTimerSync();
       }
       if (g.timeLeft <= 0) {
         stopHostTimer();
@@ -1586,11 +1593,31 @@
     }
   }
 
+  // パネルに一切触れずにタイマー関連のUIだけを更新する関数
+  function updateTimerDisplayOnly() {
+    const g = roomState.game;
+    if (!g) return;
+    $("game-timer-value").textContent = g.timeLeft;
+    const timerPlate = document.querySelector(".nepu-timer-plate");
+    if (g.started && g.timeLeft <= 10 && g.timerRunning) timerPlate.classList.add("urgent");
+    else timerPlate.classList.remove("urgent");
+
+    if (g.type === "bomber") {
+      $("bomber-bomb-timer-badge").textContent = g.timeLeft;
+      const bombEl = $("bomber-moving-bomb");
+      bombEl.classList.remove("bomb-danger-mid", "bomb-danger-high");
+      if (g.started && !g.finished) {
+        const ratio = g.timeLimit > 0 ? g.timeLeft / g.timeLimit : 1;
+        if (g.timeLeft <= 10) bombEl.classList.add("bomb-danger-high");
+        else if (ratio <= 0.5) bombEl.classList.add("bomb-danger-mid");
+      }
+    }
+  }
+
   // =========================================================
   // ゲーム操作コントロール
   // =========================================================
   function bindGameControls() {
-    // 準備段階「▶ スタート！」押下で制限時間を確定して即カウントダウン開始
     $("btn-host-round-start").addEventListener("click", () => {
       const g = roomState.game;
       if (!window.quizNet.isHost || !g || g.started) return;
@@ -1600,8 +1627,9 @@
       g.timeLimit = tl;
       g.timeLeft = tl;
       g.started = true;
-      // 準備中に出ていた席交換モーダルを全員側で閉じるため同期
       broadcastSound("click");
+      // 開始時はフル状態を同期してからタイマー開始
+      broadcastRoomState();
       startHostTimer();
     });
 
@@ -1652,7 +1680,6 @@
       });
     });
 
-    // ★ ボンバー操作卓 ★
     $("btn-bomber-correct").addEventListener("click", () => {
       const custom = $("input-bomber-free-answer").value.trim();
       $("input-bomber-free-answer").value = "";
@@ -1662,7 +1689,6 @@
     $("btn-bomber-force-clear").addEventListener("click", () => triggerBomberClear());
     $("btn-bomber-force-explode").addEventListener("click", () => triggerBomberExplode());
 
-    // ★ リーグ操作卓 ★
     $("btn-league-mode-correct").addEventListener("click", () => {
       ui.leagueJudgeMode = "correct";
       $("btn-league-mode-correct").classList.add("active-correct");
@@ -1705,7 +1731,6 @@
       emitResultOverlay("💦", "残念…", "あと一歩！次の問題へ進みましょう！");
     });
 
-    // ★ トロッコ操作 ★
     $("btn-trocco-left").addEventListener("click", () => submitTroccoVote("left"));
     $("btn-trocco-right").addEventListener("click", () => submitTroccoVote("right"));
     $("btn-trocco-resolve").addEventListener("click", () => resolveTroccoStep());
@@ -1770,7 +1795,6 @@
     setTimeout(() => el.remove(), 1850);
   }
 
-  // 準備段階：席要素に「ホストD&D席入替」＋「回答者の席交換ボタン」を付与する共通ヘルパー
   function attachSeatPreparationBehavior(el, player, isHost, myRole, gameStarted) {
     if (gameStarted) return;
 
@@ -1832,7 +1856,6 @@
     if (!g) return;
     const isHost = window.quizNet.isHost;
 
-    // 共通HUD
     const sb = $("game-scoreboard");
     sb.innerHTML = "";
     const selScore = $("select-score-adjust-team");
@@ -1856,13 +1879,8 @@
     $("game-mode-badge").textContent = modeNames[g.type] || "QUIZ";
     $("game-question-title").textContent = g.title;
     $("game-step-badge").textContent = `第${g.stepIdx + 1}問 / ${g.totalSteps}`;
-    $("game-timer-value").textContent = g.timeLeft;
+    updateTimerDisplayOnly();
 
-    const timerPlate = document.querySelector(".nepu-timer-plate");
-    if (g.started && g.timeLeft <= 10 && g.timerRunning) timerPlate.classList.add("urgent");
-    else timerPlate.classList.remove("urgent");
-
-    // ツールバー表示制御
     if (isHost) {
       show($("host-game-toolbar"));
       if (g.started) {
@@ -1880,7 +1898,6 @@
       hide($("host-game-toolbar"));
     }
 
-    // 準備段階コントロール（スタート押下前のみ表示）
     const standbyBar = $("round-standby-bar");
     if (!g.started) {
       show(standbyBar);
@@ -1915,7 +1932,7 @@
     }
   }
 
-  // ---------------- A. 本家風ファイブボンバー（動く立体爆弾） ----------------
+  // ---------------- A. 本家風ファイブボンバー（チラつき防止＆差分更新） ----------------
   function advanceBomberCorrect(answerText, usedPoolKey = null) {
     const g = roomState.game;
     if (!g || g.type !== "bomber" || !g.started || g.finished) return;
@@ -1984,26 +2001,25 @@
       : g.items.filter((x) => x.revealed).length;
     $("bomber-progress-badge").textContent = `${clearedCount} / ${g.totalSlots}`;
 
-    // 動く爆弾レールの座標計算（各席パイプの真上）
     const currentPlayerIdx = g.snakeOrder[Math.min(g.turnIndex, g.snakeOrder.length - 1)] || 0;
     const currentPlayer = players[currentPlayerIdx];
     const targetPct = ((currentPlayerIdx + 0.5) / P) * 100;
 
-    // マーカー配置
     const markersWrap = $("bomber-turn-markers");
-    markersWrap.innerHTML = "";
-    for (let i = 0; i < P; i++) {
-      const dot = document.createElement("div");
-      dot.className = "rail-marker-dot";
-      dot.style.left = `${((i + 0.5) / P) * 100}%`;
-      markersWrap.appendChild(dot);
+    if (markersWrap.children.length !== P) {
+      markersWrap.innerHTML = "";
+      for (let i = 0; i < P; i++) {
+        const dot = document.createElement("div");
+        dot.className = "rail-marker-dot";
+        dot.style.left = `${((i + 0.5) / P) * 100}%`;
+        markersWrap.appendChild(dot);
+      }
     }
 
     const bombEl = $("bomber-moving-bomb");
     bombEl.style.left = `${targetPct}%`;
-    $("bomber-bomb-timer-badge").textContent = g.timeLeft;
+    updateTimerDisplayOnly();
 
-    // 5→5 折り返しで同じ位置に留まる時は跳ね演出
     if (g.started && !g.finished && ui.lastBomberTurnIdx !== g.turnIndex) {
       const prevPlayerIdx = ui.lastBomberTurnIdx >= 0
         ? (g.snakeOrder[Math.min(ui.lastBomberTurnIdx, g.snakeOrder.length - 1)] || 0)
@@ -2014,13 +2030,6 @@
         bombEl.classList.add("bounce-repeat");
       }
       ui.lastBomberTurnIdx = g.turnIndex;
-    }
-
-    bombEl.classList.remove("bomb-danger-mid", "bomb-danger-high");
-    if (g.started && !g.finished) {
-      const ratio = g.timeLimit > 0 ? g.timeLeft / g.timeLimit : 1;
-      if (g.timeLeft <= 10) bombEl.classList.add("bomb-danger-high");
-      else if (ratio <= 0.5) bombEl.classList.add("bomb-danger-mid");
     }
 
     const fxEl = $("bomber-explosion-fx");
@@ -2066,6 +2075,10 @@
           const val = g.slotTexts[turnNum];
           const isCurrentTarget = g.started && !g.finished && turnNum === g.turnIndex;
           slotDiv.className = "pipe-slot" + (val ? " filled" : "") + (isCurrentTarget ? " current-target" : "");
+          // 既に以前から埋まっていたスロットは再度ポップアニメーションしない
+          if (val && turnNum < g.turnIndex - 1) {
+            slotDiv.style.animation = "none";
+          }
           slotDiv.textContent = val || `枠${depthIdx + 1} (${turnNum + 1}手目)`;
           tube.appendChild(slotDiv);
         });
@@ -2081,7 +2094,6 @@
         pipesWrap.appendChild(col);
       });
     } else {
-      // 画像形式（上部に席順バーを表示して準備段階の席替えに対応）
       hide(pipesWrap);
       show(seatsBar);
       show(imgsWrap);
@@ -2100,33 +2112,32 @@
         seatsBar.appendChild(sc);
       });
 
-      imgsWrap.innerHTML = "";
+      const questionKey = `${g.title}_${g.stepIdx}_${g.started}_${g.items.length}`;
       if (!g.started) {
+        ui.renderedBomberQuestionKey = "";
         imgsWrap.innerHTML = `<div class="hint-text" style="grid-column:1/-1; text-align:center; padding:30px;">スタートを押すと画像パネル（全${g.items.length}枚）が表示されます</div>`;
-      } else {
+      } else if (ui.renderedBomberQuestionKey !== questionKey || imgsWrap.children.length !== g.items.length) {
+        // 問題開始時の初回描画
+        ui.renderedBomberQuestionKey = questionKey;
+        imgsWrap.innerHTML = "";
         g.items.forEach((item, idx) => {
-          const panel = document.createElement("div");
-          panel.className = "bomber-img-panel" + (item.revealed ? " revealed" : "");
-          const imgSrc = item.revealed ? (item.afterImg || item.beforeImg) : item.beforeImg;
-
-          panel.innerHTML = `
-            <div class="panel-num">パネル ${idx + 1}</div>
-            ${imgSrc ? `<img src="${imgSrc}" alt="パネル${idx + 1}">` : `<div style="height:145px;display:flex;align-items:center;justify-content:center;color:#64748b;">画像なし</div>`}
-            ${item.revealed
-              ? `<div class="panel-answer-red">${escapeHtml(item.answer)}</div>`
-              : `<div class="panel-answer-hidden">？？？</div>`}
-          `;
-
-          if (isHost && !item.revealed && !g.finished) {
-            panel.style.cursor = "pointer";
-            panel.addEventListener("click", () => advanceBomberCorrect(item.answer, idx));
-          }
+          const panel = createBomberImagePanelElement(item, idx, isHost, g.finished);
           imgsWrap.appendChild(panel);
+        });
+      } else {
+        // 差分更新：新しく開かれたパネルだけを切り替え、他の画像は一切触らない
+        g.items.forEach((item, idx) => {
+          const existing = imgsWrap.children[idx];
+          if (!existing) return;
+          const wasRevealed = existing.dataset.revealed === "1";
+          if (item.revealed !== wasRevealed) {
+            const fresh = createBomberImagePanelElement(item, idx, isHost, g.finished);
+            imgsWrap.replaceChild(fresh, existing);
+          }
         });
       }
     }
 
-    // 出題者操作卓（スタート後に表示）
     const consoleEl = $("host-bomber-console");
     if (isHost && g.started) {
       show(consoleEl);
@@ -2157,6 +2168,27 @@
     } else {
       hide(consoleEl);
     }
+  }
+
+  function createBomberImagePanelElement(item, idx, isHost, isFinished) {
+    const panel = document.createElement("div");
+    panel.className = "bomber-img-panel" + (item.revealed ? " revealed" : "");
+    panel.dataset.revealed = item.revealed ? "1" : "0";
+    const imgSrc = item.revealed ? (item.afterImg || item.beforeImg) : item.beforeImg;
+
+    panel.innerHTML = `
+      <div class="panel-num">パネル ${idx + 1}</div>
+      ${imgSrc ? `<img src="${imgSrc}" alt="パネル${idx + 1}">` : `<div style="height:145px;display:flex;align-items:center;justify-content:center;color:#64748b;">画像なし</div>`}
+      ${item.revealed
+        ? `<div class="panel-answer-red">${escapeHtml(item.answer)}</div>`
+        : `<div class="panel-answer-hidden">？？？</div>`}
+    `;
+
+    if (isHost && !item.revealed && !isFinished) {
+      panel.style.cursor = "pointer";
+      panel.addEventListener("click", () => advanceBomberCorrect(item.answer, idx));
+    }
+    return panel;
   }
 
   // ---------------- B. 可変リーグ（手書き強制・ロック解除不可） ----------------
@@ -2224,7 +2256,6 @@
       ctx.clearRect(0, 0, canvas.width, canvas.height);
     });
 
-    // ロックは一度押したら解除不可！
     $("btn-league-lock").addEventListener("click", () => {
       const g = roomState.game;
       if (!g || g.type !== "league" || !g.started) return;
@@ -2274,6 +2305,12 @@
 
       if (slot.opened) {
         box.classList.add(slot.judge === "correct" ? "opened-correct" : "opened-wrong");
+        const stateKey = `${slot.idx}_${slot.judge}`;
+        if (ui.renderedLeagueOpenedSet.has(stateKey)) {
+          box.style.animation = "none";
+        } else {
+          ui.renderedLeagueOpenedSet.add(stateKey);
+        }
         box.innerHTML = `
           <span class="judge-stamp">${slot.judge === "correct" ? "⭕" : "❌"}</span>
           ${slot.drawing
@@ -2320,7 +2357,6 @@
       boxesWrap.appendChild(card);
     });
 
-    // 回答者手書きパネル（スタート後のみ表示）
     const drawArea = $("player-league-draw-area");
     if (!isHost && g.started && myRole === "player") {
       const mySlots = g.slots.filter((s) => s.assignedPeerId === window.quizNet.myPeerId);
@@ -2402,13 +2438,9 @@
         const speed = !g.started ? 0.008 : (g.resolved ? 0.048 : 0.025);
         ui.troccoAnimOffset = (ui.troccoAnimOffset + speed) % 1;
 
-        if (g.falling) {
-          ui.troccoFallProgress = Math.min(1, ui.troccoFallProgress + 0.04);
-        } else {
-          ui.troccoFallProgress = 0;
-        }
+        if (g.falling) ui.troccoFallProgress = Math.min(1, ui.troccoFallProgress + 0.04);
+        else ui.troccoFallProgress = 0;
 
-        // 背景洞窟グラデーション
         const skyGrad = ctx.createLinearGradient(0, 0, 0, h);
         skyGrad.addColorStop(0, "#05070e");
         skyGrad.addColorStop(0.45, "#1a1528");
@@ -2417,17 +2449,13 @@
         ctx.fillRect(0, 0, w, h);
 
         ctx.save();
-        if (g.falling) {
-          ctx.translate(0, -ui.troccoFallProgress * 90);
-        }
+        if (g.falling) ctx.translate(0, -ui.troccoFallProgress * 90);
 
-        // 消失点（左／中央／右）
         let vanishX = w * 0.5;
         if (g.cartPos === "left") vanishX = w * 0.34;
         else if (g.cartPos === "right") vanishX = w * 0.66;
         const vanishY = h * 0.34;
 
-        // 洞窟のアーチ支柱が迫ってくる演出
         for (let i = 0; i < 6; i++) {
           const t = ((i / 6) + ui.troccoAnimOffset) % 1;
           const depth = Math.pow(t, 2.2);
@@ -2440,10 +2468,8 @@
           ctx.stroke();
         }
 
-        // 分岐する2本のレール（または中央レール）
         const drawRailTrack = (xBottomLeft, xBottomRight, xTopLeft, xTopRight, broken = false) => {
           const limit = broken ? 0.55 : 1;
-          // 枕木
           for (let i = 0; i < 10; i++) {
             const t = ((i / 10) + ui.troccoAnimOffset) % 1;
             if (t > limit && broken) continue;
@@ -2459,20 +2485,13 @@
             ctx.stroke();
           }
 
-          // 左右の鉄レール
           ctx.strokeStyle = "#cbd5e1";
           ctx.lineWidth = 4;
           ctx.beginPath();
           ctx.moveTo(xTopLeft, vanishY);
-          ctx.lineTo(
-            xTopLeft + (xBottomLeft - xTopLeft) * limit,
-            vanishY + (h - vanishY) * limit
-          );
+          ctx.lineTo(xTopLeft + (xBottomLeft - xTopLeft) * limit, vanishY + (h - vanishY) * limit);
           ctx.moveTo(xTopRight, vanishY);
-          ctx.lineTo(
-            xTopRight + (xBottomRight - xTopRight) * limit,
-            vanishY + (h - vanishY) * limit
-          );
+          ctx.lineTo(xTopRight + (xBottomRight - xTopRight) * limit, vanishY + (h - vanishY) * limit);
           ctx.stroke();
         };
 
@@ -2485,7 +2504,6 @@
           drawRailTrack(w * 0.48, w * 0.75, vanishX - 18, vanishX + 18, g.falling);
         }
 
-        // 正解ゲート光
         if (g.resolved && !g.falling) {
           const glow = ctx.createRadialGradient(vanishX, vanishY, 4, vanishX, vanishY, 110);
           glow.addColorStop(0, "rgba(253, 224, 71, 0.95)");
@@ -2582,7 +2600,6 @@
       stepsBar.appendChild(dot);
     });
 
-    // トロッコ搭乗乗員（準備段階はここで席D&D・交換可能）
     const cartBody = $("trocco-cart-body");
     cartBody.className = `trocco-cart-body pos-${g.cartPos}` + (g.falling ? " falling" : "");
     const ridersRow = $("trocco-riders-row");
