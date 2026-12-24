@@ -1,7 +1,10 @@
 /* =========================================================
-   app.js : 廃人サバ クイズ メインコントローラー（チラつき修正版）
+   app.js : 廃人サバ クイズ メインコントローラー（安全ガード付き完全版）
    ========================================================= */
 (function () {
+  if (window.__HAIJIN_QUIZ_APP_LOADED__) return;
+  window.__HAIJIN_QUIZ_APP_LOADED__ = true;
+
   const AVATARS = ["😀", "😎", "🦊", "🐱", "🐼", "🐸", "🦁", "🐰", "🐲", "👻", "🤖", "🌟"];
   const TEAM_COLORS = ["#ef4444", "#3b82f6", "#10b981", "#f59e0b", "#a855f7", "#ec4899"];
 
@@ -1033,14 +1036,16 @@
     const g = roomState.game;
     if (g && !g.started && g.type === "league") {
       const players = getActivePlayers();
-      g.slots.forEach((slot, idx) => {
-        const assigned = players[idx % players.length];
-        if (assigned) {
-          slot.assignedPeerId = assigned.peerId;
-          slot.assignedName = assigned.name;
-          slot.assignedAvatar = assigned.avatar;
-        }
-      });
+      if (players.length > 0) {
+        g.slots.forEach((slot, idx) => {
+          const assigned = players[idx % players.length];
+          if (assigned) {
+            slot.assignedPeerId = assigned.peerId;
+            slot.assignedName = assigned.name;
+            slot.assignedAvatar = assigned.avatar;
+          }
+        });
+      }
     }
     return true;
   }
@@ -1446,8 +1451,11 @@
       return;
     }
 
+    const nextObj = buildStepGameObject(question, 0, players);
+    if (!nextObj) return;
+
     roomState.phase = "playing";
-    roomState.game = buildStepGameObject(question, 0, players);
+    roomState.game = nextObj;
     ui.lastBomberTurnIdx = -1;
     ui.renderedBomberQuestionKey = "";
     ui.renderedLeagueOpenedSet = new Set();
@@ -1458,8 +1466,15 @@
   }
 
   function buildStepGameObject(question, stepIdx, players) {
+    if (!players || !players.length) {
+      toast("回答者が0人のため問題を開始できません。ロビーで回答者を確認してください。", "error");
+      return null;
+    }
+
     const steps = question.steps || [];
     const step = steps[stepIdx];
+    if (!step) return null;
+
     const type = question.type;
     const defTime = step.timeLimit || question.timeLimit || window.githubStore.getDefaultTimeLimit(type);
 
@@ -1537,7 +1552,10 @@
     stopHostTimer();
 
     const players = getActivePlayers();
-    roomState.game = buildStepGameObject(g.sourceQuestion, g.stepIdx + 1, players);
+    const nextObj = buildStepGameObject(g.sourceQuestion, g.stepIdx + 1, players);
+    if (!nextObj) return;
+
+    roomState.game = nextObj;
     ui.lastBomberTurnIdx = -1;
     ui.renderedBomberQuestionKey = "";
     ui.renderedLeagueOpenedSet = new Set();
@@ -1562,7 +1580,6 @@
       if (g.timeLeft > 0) {
         g.timeLeft -= 1;
         if (g.timeLeft > 0) broadcastSound("tick", g.timeLeft <= 10);
-        // パネルをチカチカ再描画させないため、タイマー数値と爆弾状態だけを軽量同期
         broadcastTimerSync();
       }
       if (g.timeLeft <= 0) {
@@ -1593,7 +1610,6 @@
     }
   }
 
-  // パネルに一切触れずにタイマー関連のUIだけを更新する関数
   function updateTimerDisplayOnly() {
     const g = roomState.game;
     if (!g) return;
@@ -1628,7 +1644,6 @@
       g.timeLeft = tl;
       g.started = true;
       broadcastSound("click");
-      // 開始時はフル状態を同期してからタイマー開始
       broadcastRoomState();
       startHostTimer();
     });
@@ -1932,7 +1947,7 @@
     }
   }
 
-  // ---------------- A. 本家風ファイブボンバー（チラつき防止＆差分更新） ----------------
+  // ---------------- A. 本家風ファイブボンバー ----------------
   function advanceBomberCorrect(answerText, usedPoolKey = null) {
     const g = roomState.game;
     if (!g || g.type !== "bomber" || !g.started || g.finished) return;
@@ -2057,42 +2072,45 @@
       pipesWrap.style.gridTemplateColumns = `repeat(${P}, minmax(100px, 1fr))`;
       pipesWrap.innerHTML = "";
 
-      players.forEach((p, pIdx) => {
-        const col = document.createElement("div");
-        const isMyTurn = g.started && !g.finished && pIdx === currentPlayerIdx;
-        col.className = "bomber-pipe-col" + (isMyTurn ? " active-turn" : "");
+      if (!players.length) {
+        pipesWrap.innerHTML = `<div class="hint-text" style="text-align:center; padding:20px;">回答者がいません</div>`;
+      } else {
+        players.forEach((p, pIdx) => {
+          const col = document.createElement("div");
+          const isMyTurn = g.started && !g.finished && pIdx === currentPlayerIdx;
+          col.className = "bomber-pipe-col" + (isMyTurn ? " active-turn" : "");
 
-        const tube = document.createElement("div");
-        tube.className = "pipe-tube";
+          const tube = document.createElement("div");
+          tube.className = "pipe-tube";
 
-        const myTurns = [];
-        g.snakeOrder.forEach((assignedPIdx, turnNum) => {
-          if (assignedPIdx === pIdx) myTurns.push(turnNum);
+          const myTurns = [];
+          g.snakeOrder.forEach((assignedPIdx, turnNum) => {
+            if (assignedPIdx === pIdx) myTurns.push(turnNum);
+          });
+
+          myTurns.forEach((turnNum, depthIdx) => {
+            const slotDiv = document.createElement("div");
+            const val = g.slotTexts[turnNum];
+            const isCurrentTarget = g.started && !g.finished && turnNum === g.turnIndex;
+            slotDiv.className = "pipe-slot" + (val ? " filled" : "") + (isCurrentTarget ? " current-target" : "");
+            if (val && turnNum < g.turnIndex - 1) {
+              slotDiv.style.animation = "none";
+            }
+            slotDiv.textContent = val || `枠${depthIdx + 1} (${turnNum + 1}手目)`;
+            tube.appendChild(slotDiv);
+          });
+
+          col.appendChild(tube);
+
+          const plate = document.createElement("div");
+          plate.className = "pipe-player-plate";
+          plate.textContent = `${pIdx + 1}. ${p.avatar} ${p.name}`;
+          col.appendChild(plate);
+
+          attachSeatPreparationBehavior(col, p, isHost, myRole, g.started);
+          pipesWrap.appendChild(col);
         });
-
-        myTurns.forEach((turnNum, depthIdx) => {
-          const slotDiv = document.createElement("div");
-          const val = g.slotTexts[turnNum];
-          const isCurrentTarget = g.started && !g.finished && turnNum === g.turnIndex;
-          slotDiv.className = "pipe-slot" + (val ? " filled" : "") + (isCurrentTarget ? " current-target" : "");
-          // 既に以前から埋まっていたスロットは再度ポップアニメーションしない
-          if (val && turnNum < g.turnIndex - 1) {
-            slotDiv.style.animation = "none";
-          }
-          slotDiv.textContent = val || `枠${depthIdx + 1} (${turnNum + 1}手目)`;
-          tube.appendChild(slotDiv);
-        });
-
-        col.appendChild(tube);
-
-        const plate = document.createElement("div");
-        plate.className = "pipe-player-plate";
-        plate.textContent = `${pIdx + 1}. ${p.avatar} ${p.name}`;
-        col.appendChild(plate);
-
-        attachSeatPreparationBehavior(col, p, isHost, myRole, g.started);
-        pipesWrap.appendChild(col);
-      });
+      }
     } else {
       hide(pipesWrap);
       show(seatsBar);
@@ -2117,7 +2135,6 @@
         ui.renderedBomberQuestionKey = "";
         imgsWrap.innerHTML = `<div class="hint-text" style="grid-column:1/-1; text-align:center; padding:30px;">スタートを押すと画像パネル（全${g.items.length}枚）が表示されます</div>`;
       } else if (ui.renderedBomberQuestionKey !== questionKey || imgsWrap.children.length !== g.items.length) {
-        // 問題開始時の初回描画
         ui.renderedBomberQuestionKey = questionKey;
         imgsWrap.innerHTML = "";
         g.items.forEach((item, idx) => {
@@ -2125,7 +2142,6 @@
           imgsWrap.appendChild(panel);
         });
       } else {
-        // 差分更新：新しく開かれたパネルだけを切り替え、他の画像は一切触らない
         g.items.forEach((item, idx) => {
           const existing = imgsWrap.children[idx];
           if (!existing) return;
@@ -2191,7 +2207,7 @@
     return panel;
   }
 
-  // ---------------- B. 可変リーグ（手書き強制・ロック解除不可） ----------------
+  // ---------------- B. 可変リーグ ----------------
   let canvasState = { isDrawing: false, mode: "pen", lastX: 0, lastY: 0 };
 
   function initLeagueCanvas() {
@@ -2424,7 +2440,7 @@
     }
   }
 
-  // ---------------- C. 本家風トロッコアドベンチャー（3D疾走＆落下） ----------------
+  // ---------------- C. 本家風トロッコアドベンチャー ----------------
   function startTrocco3DLoop() {
     const canvas = $("trocco-3d-canvas");
     if (!canvas) return;
