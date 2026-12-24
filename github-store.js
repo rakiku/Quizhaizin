@@ -1,5 +1,5 @@
 /* =========================================================
-   github-store.js : GitHub連携・URL自動判別・連続問題steps対応
+   github-store.js : GitHub連携・URL自動判別・404ゼロ対策版
    ========================================================= */
 (function () {
   const MASTER_PASS_CHECK = "Lilia0101";
@@ -44,7 +44,6 @@
     return Array.from(raw).reverse().join("");
   }
 
-  // 旧単問形式のデータも自動で steps 配列へ変換して互換性を保つ
   function normalizeQuestion(q) {
     if (!q) return q;
     const copy = JSON.parse(JSON.stringify(q));
@@ -196,6 +195,8 @@
       this.authorDataMap = {};
       this.detectedBranch = null;
       this.isMasterUnlocked = false;
+      this._repoTreeCache = null;
+      this._repoTreeAt = 0;
       this._loadLocalCache();
     }
 
@@ -219,6 +220,7 @@
       const clean = (token || "").trim();
       if (clean) localStorage.setItem(LS_TOKEN_KEY, clean);
       else localStorage.removeItem(LS_TOKEN_KEY);
+      this._repoTreeCache = null;
     }
 
     setRepoOverride(owner, repo, branch) {
@@ -228,6 +230,7 @@
         branch: (branch || "").trim()
       }));
       this.detectedBranch = null;
+      this._repoTreeCache = null;
     }
 
     getRepoInfo() {
@@ -289,10 +292,44 @@
       return info.branch || "main";
     }
 
-    async _githubGetFile(path) {
+    // リポジトリ内の実在ファイル一覧を取得（404を一切出さずにファイル有無を調べる）
+    async listRepoFiles(forceRefresh = false) {
+      const now = Date.now();
+      if (!forceRefresh && this._repoTreeCache && (now - this._repoTreeAt < 10000)) {
+        return this._repoTreeCache;
+      }
+      const info = this.getRepoInfo();
+      if (!info.owner || !info.repo) return null;
+
+      const branch = await this.resolveDefaultBranch();
+      const token = this.getToken();
+      const headers = { Accept: "application/vnd.github+json" };
+      if (token) headers.Authorization = `Bearer ${token}`;
+
+      try {
+        const url = `https://api.github.com/repos/${encodeURIComponent(info.owner)}/${encodeURIComponent(info.repo)}/git/trees/${encodeURIComponent(branch)}?recursive=1&t=${now}`;
+        const res = await fetch(url, { headers, cache: "no-store" });
+        if (res.ok) {
+          const json = await res.json();
+          const paths = (json.tree || []).filter((t) => t.type === "blob").map((t) => t.path);
+          this._repoTreeCache = paths;
+          this._repoTreeAt = now;
+          return paths;
+        }
+      } catch (_) {}
+      return null;
+    }
+
+    async _githubGetFile(path, forceTreeRefresh = false) {
       const info = this.getRepoInfo();
       const token = this.getToken();
       const branch = await this.resolveDefaultBranch();
+
+      // まずファイル一覧で存在確認し、無ければリクエストせず即返す（404防止）
+      const files = await this.listRepoFiles(forceTreeRefresh);
+      if (Array.isArray(files) && !files.includes(path)) {
+        return { exists: false, sha: null, data: null };
+      }
 
       if (info.owner && info.repo) {
         const url = `https://api.github.com/repos/${encodeURIComponent(info.owner)}/${encodeURIComponent(info.repo)}/contents/${path}?ref=${encodeURIComponent(branch)}&t=${Date.now()}`;
@@ -309,13 +346,16 @@
         } catch (_) {}
       }
 
-      try {
-        const res = await fetch(`./${path}?t=${Date.now()}`, { cache: "no-store" });
-        if (res.ok) {
-          const data = await res.json();
-          return { exists: true, sha: null, data };
-        }
-      } catch (_) {}
+      // APIレート制限等で一覧もAPIも使えなかったときのみ相対パスを試行
+      if (!Array.isArray(files)) {
+        try {
+          const res = await fetch(`./${path}?t=${Date.now()}`, { cache: "no-store" });
+          if (res.ok) {
+            const data = await res.json();
+            return { exists: true, sha: null, data };
+          }
+        } catch (_) {}
+      }
 
       return { exists: false, sha: null, data: null };
     }
@@ -330,16 +370,20 @@
 
       const attemptPut = async () => {
         let sha = null;
-        const headRes = await fetch(`${apiUrl}?ref=${encodeURIComponent(branch)}&t=${Date.now()}`, {
-          headers: {
-            Accept: "application/vnd.github+json",
-            Authorization: `Bearer ${token}`
-          },
-          cache: "no-store"
-        });
-        if (headRes.ok) {
-          const existing = await headRes.json();
-          sha = existing.sha;
+        const files = await this.listRepoFiles(true);
+        const alreadyExists = !Array.isArray(files) || files.includes(path);
+        if (alreadyExists) {
+          const headRes = await fetch(`${apiUrl}?ref=${encodeURIComponent(branch)}&t=${Date.now()}`, {
+            headers: {
+              Accept: "application/vnd.github+json",
+              Authorization: `Bearer ${token}`
+            },
+            cache: "no-store"
+          });
+          if (headRes.ok) {
+            const existing = await headRes.json();
+            sha = existing.sha;
+          }
         }
 
         const body = {
@@ -366,6 +410,7 @@
         const errText = await res.text();
         throw new Error(`GitHub更新失敗 (${res.status}): ${errText}`);
       }
+      this._repoTreeCache = null;
       return res.json();
     }
 
@@ -376,6 +421,9 @@
       if (!info.owner || !info.repo) throw new Error("NO_REPO");
       const branch = await this.resolveDefaultBranch();
       const apiUrl = `https://api.github.com/repos/${encodeURIComponent(info.owner)}/${encodeURIComponent(info.repo)}/contents/${path}`;
+
+      const files = await this.listRepoFiles(true);
+      if (Array.isArray(files) && !files.includes(path)) return;
 
       const headRes = await fetch(`${apiUrl}?ref=${encodeURIComponent(branch)}&t=${Date.now()}`, {
         headers: {
@@ -404,6 +452,7 @@
       if (!res.ok && res.status !== 404) {
         throw new Error(`GitHub削除失敗 (${res.status})`);
       }
+      this._repoTreeCache = null;
     }
 
     async testConnection() {
@@ -425,11 +474,12 @@
       if (repoJson.default_branch && !this._hasManualBranch()) {
         this.detectedBranch = repoJson.default_branch;
       }
+      this._repoTreeCache = null;
       return repoJson;
     }
 
     async fetchMembers() {
-      const res = await this._githubGetFile("data/members.json");
+      const res = await this._githubGetFile("data/members.json", true);
       if (res.exists && res.data && Array.isArray(res.data.members)) {
         this.members = res.data.members;
         this._saveLocalCache();
@@ -438,7 +488,7 @@
     }
 
     async fetchAuthorQuestions(authorId) {
-      const res = await this._githubGetFile(`data/authors/${authorId}.json`);
+      const res = await this._githubGetFile(`data/authors/${authorId}.json`, true);
       if (res.exists && res.data) {
         let parsed = res.data;
         if (parsed.payload && typeof parsed.payload === "string") {
