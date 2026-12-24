@@ -1,5 +1,5 @@
 /* =========================================================
-   app.js : 廃人サバ クイズ メインコントローラー（安全ガード付き完全版）
+   app.js : 廃人サバ クイズ メインコントローラー（WebSocket・軽量化完全版）
    ========================================================= */
 (function () {
   if (window.__HAIJIN_QUIZ_APP_LOADED__) return;
@@ -22,6 +22,7 @@
     launcherAuthorId: null,
     leagueJudgeMode: "correct",
     myLeagueSlotIdx: 0,
+    lastLeagueRoundKey: "",
     timerInterval: null,
     troccoResolveTimeout: null,
     dragSrcPlayerIdx: null,
@@ -29,6 +30,8 @@
     lastBomberTurnIdx: -1,
     renderedBomberQuestionKey: "",
     renderedLeagueOpenedSet: new Set(),
+    // ホスト側のメモリにのみ保持（ネットワークに巨大配列を流さない）
+    hostSourceQuestion: null,
     troccoAnimOffset: 0,
     troccoAnimRaf: null,
     troccoFallProgress: 0
@@ -352,6 +355,9 @@
     hide($("header-room-badge"));
     hide($("btn-leave-room"));
     closeModal("modal-seat-swap");
+    ui.hostSourceQuestion = null;
+    ui.lastLeagueRoundKey = "";
+    clearLeagueCanvasNow();
     roomState = createInitialRoomState("", "出題者");
     switchView("view-top");
   }
@@ -999,7 +1005,7 @@
   }
 
   // =========================================================
-  // ネットワーク同期（ホスト管理 & クライアント受信）
+  // ネットワーク同期（切断しても席を維持・軽量同期）
   // =========================================================
   function broadcastRoomState() {
     if (!window.quizNet.isHost) return;
@@ -1051,11 +1057,7 @@
   }
 
   function setupHostNetworkHandlers() {
-    window.quizNet.onGuestDisconnected = (peerId) => {
-      roomState.participants = roomState.participants.filter((p) => p.peerId !== peerId);
-      broadcastRoomState();
-    };
-
+    // 通信が揺らいでも参加者を自動削除しない（手動削除まで席維持）
     window.quizNet.onHostReceive = (senderPeerId, msg) => {
       if (!msg || !msg.type) return;
 
@@ -1072,7 +1074,14 @@
             role: pl.role === "spectator" ? "spectator" : "player",
             teamId: defaultTeamId
           });
+        } else {
+          // 既に同じ席にいる人の再入室（リロード等）：ホストが名前確定済みなら維持
+          if (!existing.nameLockedByHost && pl.name) {
+            existing.name = pl.name.slice(0, 16);
+          }
+          if (pl.avatar) existing.avatar = pl.avatar;
         }
+        window.quizNet.sendTo(senderPeerId, { type: "WELCOME", state: roomState });
         broadcastRoomState();
       } else if (msg.type === "SELF_TOGGLE_ROLE") {
         if (roomState.phase !== "lobby") return;
@@ -1139,7 +1148,7 @@
 
     window.quizNet.onClientReceive = (msg) => {
       if (!msg || !msg.type) return;
-      if (msg.type === "STATE_SYNC") {
+      if (msg.type === "WELCOME" || msg.type === "STATE_SYNC") {
         const prevPhase = roomState.phase;
         roomState = msg.state;
         if (roomState.game && roomState.game.started) {
@@ -1305,7 +1314,7 @@
       pWrap.innerHTML = `<div class="hint-text">まだ参加者がいません。部屋パスワードを共有してください。</div>`;
     }
 
-    roomState.participants.forEach((p) => {
+    roomState.participants.forEach((p, pIdx) => {
       const row = document.createElement("div");
       row.className = "participant-row";
       const isMe = p.peerId === window.quizNet.myPeerId;
@@ -1361,6 +1370,18 @@
           });
           ctrls.appendChild(tSel);
         }
+
+        const kickBtn = document.createElement("button");
+        kickBtn.className = "btn btn-sm btn-danger";
+        kickBtn.textContent = "✕";
+        kickBtn.title = "この参加者をリストから削除";
+        kickBtn.addEventListener("click", () => {
+          if (!confirm(`「${p.name}」さんをロビーから削除しますか？`)) return;
+          roomState.participants.splice(pIdx, 1);
+          broadcastRoomState();
+        });
+        ctrls.appendChild(kickBtn);
+
         row.appendChild(ctrls);
       }
       pWrap.appendChild(row);
@@ -1433,7 +1454,7 @@
   }
 
   // =========================================================
-  // ゲーム準備段階（ステップ構成 → 制限時間設定 → スタートで即開始）
+  // ゲーム準備段階（軽量ステップデータのみ同期）
   // =========================================================
   function startGameWithQuestion(question) {
     if (!window.quizNet.isHost) return;
@@ -1451,6 +1472,7 @@
       return;
     }
 
+    ui.hostSourceQuestion = question;
     const nextObj = buildStepGameObject(question, 0, players);
     if (!nextObj) return;
 
@@ -1459,6 +1481,8 @@
     ui.lastBomberTurnIdx = -1;
     ui.renderedBomberQuestionKey = "";
     ui.renderedLeagueOpenedSet = new Set();
+    ui.lastLeagueRoundKey = "";
+    clearLeagueCanvasNow();
     switchView("view-game");
     hide($("game-result-overlay"));
     broadcastSound("click");
@@ -1478,11 +1502,10 @@
     const type = question.type;
     const defTime = step.timeLimit || question.timeLimit || window.githubStore.getDefaultTimeLimit(type);
 
+    // 通信サイズを抑えるため、現在出題中の1問分だけを roomState.game に格納
     const base = {
-      sourceQuestion: question,
       type,
       title: question.title,
-      steps,
       stepIdx,
       totalSteps: steps.length,
       started: false,
@@ -1534,9 +1557,10 @@
       };
     }
 
+    // trocco
     return {
       ...base,
-      stepIndex: stepIdx,
+      currentStep: step,
       votes: {},
       resolved: false,
       chosenSide: null,
@@ -1547,18 +1571,21 @@
 
   function moveToNextStep() {
     const g = roomState.game;
-    if (!window.quizNet.isHost || !g) return;
+    const src = ui.hostSourceQuestion;
+    if (!window.quizNet.isHost || !g || !src) return;
     if (g.stepIdx >= g.totalSteps - 1) return;
     stopHostTimer();
 
     const players = getActivePlayers();
-    const nextObj = buildStepGameObject(g.sourceQuestion, g.stepIdx + 1, players);
+    const nextObj = buildStepGameObject(src, g.stepIdx + 1, players);
     if (!nextObj) return;
 
     roomState.game = nextObj;
     ui.lastBomberTurnIdx = -1;
     ui.renderedBomberQuestionKey = "";
     ui.renderedLeagueOpenedSet = new Set();
+    ui.lastLeagueRoundKey = "";
+    clearLeagueCanvasNow();
     hide($("game-result-overlay"));
     window.quizNet.broadcast({ type: "CLOSE_RESULT_OVERLAY" });
     broadcastSound("click");
@@ -1673,6 +1700,9 @@
       stopHostTimer();
       roomState.phase = "lobby";
       roomState.game = null;
+      ui.hostSourceQuestion = null;
+      ui.lastLeagueRoundKey = "";
+      clearLeagueCanvasNow();
       hide($("game-result-overlay"));
       switchView("view-lobby");
       broadcastRoomState();
@@ -2207,8 +2237,24 @@
     return panel;
   }
 
-  // ---------------- B. 可変リーグ ----------------
+  // ---------------- B. 可変リーグ（軽量画像送信 ＋ 問題切替時のキャンバス白紙リセット） ----------------
   let canvasState = { isDrawing: false, mode: "pen", lastX: 0, lastY: 0 };
+
+  function clearLeagueCanvasNow() {
+    const canvas = $("league-canvas");
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+  }
+
+  function exportLightweightCanvasDataUrl(sourceCanvas) {
+    const small = document.createElement("canvas");
+    small.width = 160;
+    small.height = 160;
+    const sCtx = small.getContext("2d");
+    sCtx.drawImage(sourceCanvas, 0, 0, 160, 160);
+    return small.toDataURL("image/png");
+  }
 
   function initLeagueCanvas() {
     const canvas = $("league-canvas");
@@ -2269,7 +2315,7 @@
       const g = roomState.game;
       const slot = g && g.slots && g.slots[ui.myLeagueSlotIdx];
       if (!g || !g.started || !slot || slot.locked || slot.opened) return;
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      clearLeagueCanvasNow();
     });
 
     $("btn-league-lock").addEventListener("click", () => {
@@ -2278,7 +2324,7 @@
       const slot = g.slots[ui.myLeagueSlotIdx];
       if (!slot || slot.locked || slot.opened) return;
 
-      const dataUrl = canvas.toDataURL("image/png");
+      const dataUrl = exportLightweightCanvasDataUrl(canvas);
       slot.locked = true;
       slot.drawing = dataUrl;
 
@@ -2294,10 +2340,10 @@
   }
 
   function loadSlotImageToCanvas(dataUrl) {
+    clearLeagueCanvasNow();
+    if (!dataUrl) return;
     const canvas = $("league-canvas");
     const ctx = canvas.getContext("2d");
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    if (!dataUrl) return;
     const img = new Image();
     img.onload = () => ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
     img.src = dataUrl;
@@ -2308,6 +2354,13 @@
     const myRole = getMyRoleInRoom();
     $("league-question-text").textContent = g.started ? g.question : "？？？（スタートを押すと問題が表示されます）";
     $("league-char-count").textContent = `${g.slots.length}文字`;
+
+    const roundKey = `${g.title}_${g.stepIdx}_${g.started}`;
+    const isNewRound = ui.lastLeagueRoundKey !== roundKey;
+    if (isNewRound) {
+      ui.lastLeagueRoundKey = roundKey;
+      ui.renderedLeagueOpenedSet = new Set();
+    }
 
     const boxesWrap = $("league-boxes-container");
     boxesWrap.innerHTML = "";
@@ -2378,7 +2431,8 @@
       const mySlots = g.slots.filter((s) => s.assignedPeerId === window.quizNet.myPeerId);
       if (mySlots.length) {
         show(drawArea);
-        if (!mySlots.some((s) => s.idx === ui.myLeagueSlotIdx)) {
+        // 問題が切り替わったら必ず新しい担当枠（未ロックなら白紙）を読み込み直す
+        if (isNewRound || !mySlots.some((s) => s.idx === ui.myLeagueSlotIdx)) {
           ui.myLeagueSlotIdx = mySlots[0].idx;
           loadSlotImageToCanvas(mySlots[0].drawing);
         }
@@ -2396,7 +2450,7 @@
             b.addEventListener("click", () => {
               const cur = g.slots[ui.myLeagueSlotIdx];
               if (cur && !cur.locked && !cur.opened) {
-                cur.drawing = $("league-canvas").toDataURL("image/png");
+                cur.drawing = exportLightweightCanvasDataUrl($("league-canvas"));
               }
               ui.myLeagueSlotIdx = ms.idx;
               loadSlotImageToCanvas(ms.drawing);
@@ -2428,6 +2482,7 @@
         hide(drawArea);
       }
     } else {
+      if (isNewRound) clearLeagueCanvasNow();
       hide(drawArea);
     }
 
@@ -2574,7 +2629,7 @@
     broadcastSound("troccoGo");
     broadcastRoomState();
 
-    const step = g.steps[g.stepIdx];
+    const step = g.currentStep;
     const isCorrect = step && chosenSide === step.correct;
 
     clearTimeout(ui.troccoResolveTimeout);
@@ -2600,21 +2655,21 @@
   }
 
   function renderTroccoStage(g, isHost) {
-    const step = g.steps[g.stepIdx];
+    const step = g.currentStep;
     if (!step) return;
     const players = getActivePlayers();
     const myRole = getMyRoleInRoom();
 
     const stepsBar = $("trocco-progress-steps");
     stepsBar.innerHTML = "";
-    g.steps.forEach((_, i) => {
+    for (let i = 0; i < g.totalSteps; i++) {
       const dot = document.createElement("span");
       dot.className = "trocco-step-dot"
         + (i < g.stepIdx || (i === g.stepIdx && g.resolved && !g.falling) ? " done" : "")
         + (i === g.stepIdx ? " current" : "");
       dot.textContent = `第${i + 1}問`;
       stepsBar.appendChild(dot);
-    });
+    }
 
     const cartBody = $("trocco-cart-body");
     cartBody.className = `trocco-cart-body pos-${g.cartPos}` + (g.falling ? " falling" : "");
