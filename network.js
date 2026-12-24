@@ -1,43 +1,43 @@
 /* =========================================================
-   network.js : PeerJS (WebRTC P2P) 安定接続・自動リトライ版
+   network.js : WebSocket (MQTT over WSS) 安定高速通信エンジン
    ========================================================= */
 (function () {
-  async function passwordToPeerId(password) {
+  const BROKER_URL = "wss://broker.emqx.io:8084/mqtt";
+  const SS_CLIENT_ID_KEY = "haijin_quiz_client_id";
+
+  function getPersistentClientId() {
+    let cid = sessionStorage.getItem(SS_CLIENT_ID_KEY);
+    if (!cid) {
+      cid = "c_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 8);
+      sessionStorage.setItem(SS_CLIENT_ID_KEY, cid);
+    }
+    return cid;
+  }
+
+  async function passwordToRoomTopic(password) {
     const clean = (password || "").trim();
-    const bytes = new TextEncoder().encode("haijin-quiz-room::" + clean);
+    const bytes = new TextEncoder().encode("haijin-quiz-ws-v2::" + clean);
     if (window.crypto && window.crypto.subtle) {
       const hashBuf = await window.crypto.subtle.digest("SHA-256", bytes);
       const hashArr = Array.from(new Uint8Array(hashBuf));
       const hex = hashArr.map((b) => b.toString(16).padStart(2, "0")).join("").slice(0, 32);
-      return "hsqz_" + hex;
+      return "hsqz/v2/" + hex;
     }
     let hex = "";
     for (let i = 0; i < bytes.length; i++) {
       hex += bytes[i].toString(16).padStart(2, "0");
     }
-    return "hsqz_" + hex.slice(0, 40);
+    return "hsqz/v2/" + hex.slice(0, 40);
   }
-
-  const PEER_CONFIG = {
-    config: {
-      iceServers: [
-        { urls: "stun:stun.l.google.com:19302" },
-        { urls: "stun:stun1.l.google.com:19302" },
-        { urls: "stun:stun2.l.google.com:19302" },
-        { urls: "stun:stun.cloudflare.com:3478" }
-      ],
-      iceCandidatePoolSize: 6
-    }
-  };
 
   class QuizNetwork {
     constructor() {
-      this.peer = null;
+      this.client = null;
+      this.peer = null; // 互換用フラグ（接続中判定）
       this.isHost = false;
-      this.myPeerId = "";
+      this.myPeerId = getPersistentClientId();
       this.roomPassword = "";
-      this.hostConn = null;
-      this.guestConns = new Map();
+      this.roomTopic = "";
 
       this.onHostReceive = null;
       this.onGuestConnected = null;
@@ -47,211 +47,166 @@
     }
 
     destroy() {
-      if (this.hostConn) {
-        try { this.hostConn.close(); } catch (_) {}
-        this.hostConn = null;
+      if (this.client) {
+        try { this.client.end(true); } catch (_) {}
+        this.client = null;
       }
-      this.guestConns.forEach((conn) => {
-        try { conn.close(); } catch (_) {}
-      });
-      this.guestConns.clear();
-      if (this.peer) {
-        try { this.peer.destroy(); } catch (_) {}
-        this.peer = null;
-      }
+      this.peer = null;
       this.isHost = false;
-      this.myPeerId = "";
       this.roomPassword = "";
+      this.roomTopic = "";
     }
 
+    _connectBroker(clientSuffix) {
+      return new Promise((resolve, reject) => {
+        if (!window.mqtt) {
+          return reject(new Error("通信ライブラリ(mqtt.js)の読み込みに失敗しました。ページを再読み込みしてください。"));
+        }
+        const mqttId = `hq_${this.myPeerId}_${clientSuffix}_${Math.random().toString(36).slice(2, 6)}`;
+        const client = window.mqtt.connect(BROKER_URL, {
+          clientId: mqttId,
+          clean: true,
+          keepalive: 25,
+          connectTimeout: 10000,
+          reconnectPeriod: 2000
+        });
+        this.client = client;
+        this.peer = client;
+        let settled = false;
+
+        const timer = setTimeout(() => {
+          if (!settled) {
+            settled = true;
+            try { client.end(true); } catch (_) {}
+            reject(new Error("通信サーバーへの接続がタイムアウトしました。"));
+          }
+        }, 12000);
+
+        client.on("connect", () => {
+          clearTimeout(timer);
+          if (!settled) {
+            settled = true;
+            resolve(client);
+          }
+        });
+
+        client.on("error", (err) => {
+          if (!settled) {
+            clearTimeout(timer);
+            settled = true;
+            reject(new Error("通信エラー：" + (err && err.message ? err.message : "接続できませんでした")));
+          }
+        });
+      });
+    }
+
+    // 出題者：部屋を作成
     async createRoom(roomPassword) {
       this.destroy();
-      const targetId = await passwordToPeerId(roomPassword);
       this.isHost = true;
       this.roomPassword = roomPassword.trim();
+      this.roomTopic = await passwordToRoomTopic(this.roomPassword);
 
-      return new Promise((resolve, reject) => {
-        const peer = new Peer(targetId, PEER_CONFIG);
-        this.peer = peer;
-        let settled = false;
+      const client = await this._connectBroker("host");
+      const toHostTopic = `${this.roomTopic}/to_host`;
 
-        const openTimeout = setTimeout(() => {
-          if (!settled) {
-            settled = true;
-            this.destroy();
-            reject(new Error("サーバーへの接続がタイムアウトしました。再度お試しください。"));
-          }
-        }, 20000);
-
-        peer.on("open", (id) => {
-          clearTimeout(openTimeout);
-          settled = true;
-          this.myPeerId = id;
-          resolve(id);
-        });
-
-        peer.on("connection", (conn) => {
-          this._setupHostGuestConn(conn);
-        });
-
-        peer.on("disconnected", () => {
-          if (this.peer && !this.peer.destroyed) {
-            try { this.peer.reconnect(); } catch (_) {}
-          }
-        });
-
-        peer.on("error", (err) => {
-          if (!settled) {
-            clearTimeout(openTimeout);
-            settled = true;
-            if (err && err.type === "unavailable-id") {
-              reject(new Error("この部屋のパスワードは現在ほかの部屋で使用中です。別のパスワードにしてください。"));
-            } else {
-              reject(new Error("部屋の作成に失敗しました：" + (err.message || err.type)));
-            }
-          } else {
-            console.warn("Host Peer error:", err);
-          }
+      await new Promise((resolve, reject) => {
+        client.subscribe(toHostTopic, { qos: 1 }, (err) => {
+          if (err) reject(new Error("待機チャンネルの開設に失敗しました。"));
+          else resolve();
         });
       });
+
+      client.on("message", (topic, payloadBuf) => {
+        if (topic !== toHostTopic) return;
+        try {
+          const envelope = JSON.parse(payloadBuf.toString());
+          if (!envelope || !envelope.senderId) return;
+          if (this.onHostReceive) {
+            this.onHostReceive(envelope.senderId, envelope.msg);
+          }
+        } catch (_) {}
+      });
+
+      return this.myPeerId;
     }
 
-    _setupHostGuestConn(conn) {
-      conn.on("open", () => {
-        this.guestConns.set(conn.peer, conn);
-        if (this.onGuestConnected) this.onGuestConnected(conn.peer);
-      });
-
-      conn.on("data", (data) => {
-        if (this.onHostReceive) this.onHostReceive(conn.peer, data);
-      });
-
-      const handleClose = () => {
-        this.guestConns.delete(conn.peer);
-        if (this.onGuestDisconnected) this.onGuestDisconnected(conn.peer);
-      };
-
-      conn.on("close", handleClose);
-      conn.on("error", handleClose);
-    }
-
+    // 参加者：部屋パスワードで入室
     async joinRoom(roomPassword, helloPayload) {
       this.destroy();
-      const hostPeerId = await passwordToPeerId(roomPassword);
       this.isHost = false;
       this.roomPassword = roomPassword.trim();
+      this.roomTopic = await passwordToRoomTopic(this.roomPassword);
+
+      const client = await this._connectBroker("guest");
+      const toAllTopic = `${this.roomTopic}/to_all`;
+      const myTopic = `${this.roomTopic}/to_client/${this.myPeerId}`;
+
+      await new Promise((resolve, reject) => {
+        client.subscribe([toAllTopic, myTopic], { qos: 1 }, (err) => {
+          if (err) reject(new Error("チャンネル参加に失敗しました。"));
+          else resolve();
+        });
+      });
 
       return new Promise((resolve, reject) => {
-        const peer = new Peer(undefined, PEER_CONFIG);
-        this.peer = peer;
-        let settled = false;
-        let retryTimer = null;
+        let joined = false;
+        let retryInterval = null;
 
-        const timeoutTimer = setTimeout(() => {
-          if (!settled) {
-            settled = true;
-            clearTimeout(retryTimer);
+        const failTimer = setTimeout(() => {
+          if (!joined) {
+            clearInterval(retryInterval);
             this.destroy();
-            reject(new Error("接続がタイムアウトしました。出題者が部屋を開いているか、回線環境をご確認ください。"));
+            reject(new Error("そのパスワードの部屋が見つかりません。出題者が部屋を開いているか確認してください。"));
           }
-        }, 25000);
+        }, 9000);
 
-        const attemptConnect = (attemptNum) => {
-          if (settled || !this.peer || this.peer.destroyed) return;
-          if (this.hostConn) {
-            try { this.hostConn.close(); } catch (_) {}
-          }
-          const conn = peer.connect(hostPeerId, { reliable: true, serialization: "json" });
-          this.hostConn = conn;
-
-          // 8秒応答がなければ自動で1度だけ再試行
-          clearTimeout(retryTimer);
-          if (attemptNum === 1) {
-            retryTimer = setTimeout(() => {
-              if (!settled && (!conn || !conn.open)) {
-                attemptConnect(2);
-              }
-            }, 8000);
-          }
-
-          conn.on("open", () => {
-            clearTimeout(timeoutTimer);
-            clearTimeout(retryTimer);
-            if (!settled) {
-              settled = true;
-              conn.send({ type: "HELLO", payload: helloPayload });
+        client.on("message", (topic, payloadBuf) => {
+          if (topic !== toAllTopic && topic !== myTopic) return;
+          try {
+            const msg = JSON.parse(payloadBuf.toString());
+            if (!joined && (msg.type === "WELCOME" || msg.type === "STATE_SYNC")) {
+              joined = true;
+              clearTimeout(failTimer);
+              clearInterval(retryInterval);
               resolve(this.myPeerId);
             }
-          });
-
-          conn.on("data", (data) => {
-            if (this.onClientReceive) this.onClientReceive(data);
-          });
-
-          conn.on("close", () => {
-            if (settled && this.onConnectionLost) {
-              this.onConnectionLost("出題者との接続が切断されました。");
+            if (this.onClientReceive) {
+              this.onClientReceive(msg);
             }
-          });
+          } catch (_) {}
+        });
 
-          conn.on("error", (err) => {
-            if (!settled && attemptNum >= 2) {
-              clearTimeout(timeoutTimer);
-              clearTimeout(retryTimer);
-              settled = true;
-              reject(new Error("接続エラー：" + (err.message || "入室できませんでした")));
-            }
-          });
+        const sendHello = () => {
+          if (joined || !this.client || !this.client.connected) return;
+          this.sendToHost({ type: "HELLO", payload: helloPayload });
         };
 
-        peer.on("open", (myId) => {
-          this.myPeerId = myId;
-          attemptConnect(1);
-        });
-
-        peer.on("disconnected", () => {
-          if (this.peer && !this.peer.destroyed) {
-            try { this.peer.reconnect(); } catch (_) {}
-          }
-        });
-
-        peer.on("error", (err) => {
-          if (!settled) {
-            clearTimeout(timeoutTimer);
-            clearTimeout(retryTimer);
-            settled = true;
-            if (err && err.type === "peer-unavailable") {
-              reject(new Error("そのパスワードの部屋は見つかりません。出題者が部屋を作成済みか確認してください。"));
-            } else {
-              reject(new Error("通信エラー：" + (err.message || err.type)));
-            }
-          }
-        });
+        sendHello();
+        retryInterval = setInterval(sendHello, 2200);
       });
     }
 
     broadcast(msg) {
-      if (!this.isHost) return;
-      this.guestConns.forEach((conn) => {
-        if (conn.open) {
-          try { conn.send(msg); } catch (_) {}
-        }
-      });
+      if (!this.isHost || !this.client || !this.client.connected) return;
+      try {
+        this.client.publish(`${this.roomTopic}/to_all`, JSON.stringify(msg), { qos: 0 });
+      } catch (_) {}
     }
 
     sendTo(peerId, msg) {
-      if (!this.isHost) return;
-      const conn = this.guestConns.get(peerId);
-      if (conn && conn.open) {
-        try { conn.send(msg); } catch (_) {}
-      }
+      if (!this.isHost || !this.client || !this.client.connected) return;
+      try {
+        this.client.publish(`${this.roomTopic}/to_client/${peerId}`, JSON.stringify(msg), { qos: 1 });
+      } catch (_) {}
     }
 
     sendToHost(msg) {
-      if (this.isHost) return;
-      if (this.hostConn && this.hostConn.open) {
-        try { this.hostConn.send(msg); } catch (_) {}
-      }
+      if (this.isHost || !this.client || !this.client.connected) return;
+      try {
+        const envelope = { senderId: this.myPeerId, msg };
+        this.client.publish(`${this.roomTopic}/to_host`, JSON.stringify(envelope), { qos: 1 });
+      } catch (_) {}
     }
   }
 
