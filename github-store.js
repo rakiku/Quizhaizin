@@ -586,7 +586,7 @@
       await this._githubDeleteFile(`data/authors/${authorId}.json`, `Remove author file: ${authorId}`);
     }
 
-    compressImageFile(file, maxWidth = 720, quality = 0.72) {
+    compressImageFile(file, maxWidth = 420, quality = 0.6) {
       return new Promise((resolve, reject) => {
         if (!file) return reject(new Error("ファイルが選択されていません"));
         const reader = new FileReader();
