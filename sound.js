@@ -1,5 +1,5 @@
 /* =========================================================
-   sound.js : カスタム音声(sounds/*.mp3|wav) ＋ Web Audio API エンジン
+   sound.js : カスタム音声(404ゼロ自動検出) ＋ Web Audio API
    ========================================================= */
 (function () {
   const CUSTOM_SOUND_MAP = {
@@ -16,16 +16,14 @@
     constructor() {
       this.ctx = null;
       this.enabled = true;
-      this.customBuffers = {}; // eventName -> HTMLAudioElement | null
+      this.customBuffers = {};
       this.probed = false;
     }
 
     init() {
       if (!this.ctx) {
         const AudioCtx = window.AudioContext || window.webkitAudioContext;
-        if (AudioCtx) {
-          this.ctx = new AudioCtx();
-        }
+        if (AudioCtx) this.ctx = new AudioCtx();
       }
       if (this.ctx && this.ctx.state === "suspended") {
         this.ctx.resume().catch(() => {});
@@ -37,23 +35,29 @@
     }
 
     async probeCustomSounds() {
-      if (window.location.protocol === "file:") return;
-      const entries = Object.entries(CUSTOM_SOUND_MAP);
-      await Promise.all(entries.map(async ([eventName, fileBase]) => {
-        for (const ext of ["mp3", "wav", "ogg"]) {
-          const url = `./sounds/${fileBase}.${ext}`;
-          try {
-            const res = await fetch(url, { method: "HEAD", cache: "no-store" });
-            if (res.ok) {
-              const audio = new Audio(url);
-              audio.preload = "auto";
-              this.customBuffers[eventName] = audio;
-              return;
-            }
-          } catch (_) {}
-        }
-        this.customBuffers[eventName] = null;
-      }));
+      if (window.location.protocol === "file:" || !window.githubStore) return;
+      try {
+        // リポジトリのファイル一覧から sounds/ 内の実在ファイルだけ取得（404を出さない）
+        const filePaths = await window.githubStore.listRepoFiles();
+        const soundFiles = filePaths.filter((p) => p.startsWith("sounds/"));
+        if (!soundFiles.length) return;
+
+        Object.entries(CUSTOM_SOUND_MAP).forEach(([eventName, fileBase]) => {
+          const matched = soundFiles.find((p) => {
+            const lower = p.toLowerCase();
+            return (
+              lower === `sounds/${fileBase}.mp3` ||
+              lower === `sounds/${fileBase}.wav` ||
+              lower === `sounds/${fileBase}.ogg`
+            );
+          });
+          if (matched) {
+            const audio = new Audio(`./${matched}`);
+            audio.preload = "auto";
+            this.customBuffers[eventName] = audio;
+          }
+        });
+      } catch (_) {}
     }
 
     setEnabled(val) {
@@ -87,9 +91,8 @@
       const gain = this.ctx.createGain();
       osc.type = type;
       osc.frequency.setValueAtTime(freq, now);
-      if (slideTo) {
-        osc.frequency.exponentialRampToValueAtTime(slideTo, now + duration);
-      }
+      if (slideTo) osc.frequency.exponentialRampToValueAtTime(slideTo, now + duration);
+
       gain.gain.setValueAtTime(0.001, now);
       gain.gain.exponentialRampToValueAtTime(volume, now + 0.015);
       gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
@@ -104,49 +107,36 @@
       if (!this.enabled) return;
       this.init();
 
-      // sounds/ フォルダに差し替え音声があれば最優先で再生
-      if (this._playCustomIfExists(name)) {
-        return;
-      }
+      if (this._playCustomIfExists(name)) return;
 
       switch (name) {
         case "click":
           this._tone(680, 0.07, "triangle", 0.12);
           break;
-
         case "lock":
           this._tone(520, 0.08, "square", 0.1);
           this._tone(780, 0.11, "triangle", 0.14, 0.05);
           break;
-
         case "correct":
           this._tone(880, 0.14, "triangle", 0.22, 0);
           this._tone(1174.66, 0.28, "triangle", 0.25, 0.1);
           break;
-
         case "wrong":
           this._tone(155, 0.18, "sawtooth", 0.18, 0);
           this._tone(140, 0.34, "sawtooth", 0.22, 0.18);
           break;
-
         case "openCorrect":
           this._tone(587.33, 0.1, "triangle", 0.2, 0);
           this._tone(880, 0.24, "triangle", 0.24, 0.07);
           break;
-
         case "openWrong":
           this._tone(220, 0.16, "sawtooth", 0.16, 0);
           this._tone(165, 0.28, "sawtooth", 0.18, 0.1);
           break;
-
         case "tick":
-          if (option) {
-            this._tone(1100, 0.06, "square", 0.12, 0);
-          } else {
-            this._tone(620, 0.04, "sine", 0.07, 0);
-          }
+          if (option) this._tone(1100, 0.06, "square", 0.12, 0);
+          else this._tone(620, 0.04, "sine", 0.07, 0);
           break;
-
         case "clearFanfare": {
           const notes = [523.25, 659.25, 783.99, 1046.5];
           notes.forEach((n, i) => {
@@ -155,16 +145,13 @@
           this._tone(1046.5, 0.7, "sine", 0.16, 0.33);
           break;
         }
-
         case "explode":
           this._playExplosion();
           break;
-
         case "troccoGo":
           this._tone(240, 0.35, "sawtooth", 0.12, 0, 520);
           this._tone(360, 0.3, "triangle", 0.16, 0.12, 680);
           break;
-
         case "troccoFall":
           this._tone(600, 0.7, "sine", 0.22, 0, 95);
           setTimeout(() => this._playExplosion(0.45), 550);
@@ -180,7 +167,6 @@
       for (let i = 0; i < bufferSize; i++) {
         data[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / bufferSize, 1.8);
       }
-
       const noise = this.ctx.createBufferSource();
       noise.buffer = buffer;
 
